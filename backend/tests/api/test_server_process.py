@@ -65,6 +65,7 @@ def _launch(
         "PAI_TOKEN_FILE": str(token_file),
         "PAI_ENDPOINT_FILE": str(root / "run" / "endpoint"),
         "PAI_STATIC_DIR": str(static_dir or root / "ui"),
+        "PAI_INSTALL_SOCKET": str(root / "run" / "install.sock"),
         "PAI_LOG_LEVEL": "info",
     }
     with stdout_path.open("wb") as out, stderr_path.open("wb") as err:

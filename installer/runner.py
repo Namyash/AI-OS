@@ -6,6 +6,8 @@ installer was started with (and no secret) is inherited. ``Commander`` wraps a r
 shares: argument validation, logging, redaction of whatever is logged or raised, and failing on a non-zero status.
 
 Secrets reach a program only as ``stdin``. They are never in ``argv`` (visible in ``ps``) or in the environment.
+``Launcher`` is the same idea for a program that runs for a long time and is watched while it does: the install
+helper starts the engine through it and reads its progress events as they are written.
 """
 
 from __future__ import annotations
@@ -15,9 +17,9 @@ import logging
 import os
 import shlex
 import subprocess
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
-from typing import Protocol
+from typing import IO, Protocol
 
 from installer.errors import CommandError, CommandTimeout
 from installer.log import LOGGER_NAME, redact
@@ -102,6 +104,95 @@ class SubprocessRunner:
                 os.killpg(process.pid, signal.SIGKILL)
         else:
             process.kill()
+
+
+_MAX_STREAMED_LINE_BYTES = 64 * 1024
+
+
+class Spawned(Protocol):
+    """A program that was started and is being watched while it runs."""
+
+    def lines(self) -> Iterator[str]:
+        """Its standard output, one line at a time (without the newline), until it closes the stream."""
+        ...
+
+    def wait(self) -> int:
+        """Block until it exits and return its exit status."""
+        ...
+
+    def terminate(self) -> None:
+        """Ask it (and anything it started) to stop. Does nothing if it has already exited."""
+        ...
+
+
+class Launcher(Protocol):
+    """The seam for programs that run for a long time and are watched while they do (the install helper's engine)."""
+
+    def spawn(self, argv: Sequence[str], *, stdin: bytes, cwd: str) -> Spawned:
+        """Start ``argv`` in ``cwd`` with ``stdin`` as its whole standard input. ``OSError`` if it cannot start."""
+        ...
+
+
+class _SpawnedProcess:
+    def __init__(self, process: subprocess.Popen[bytes]) -> None:
+        self._process = process
+
+    def lines(self) -> Iterator[str]:
+        stream = self._process.stdout
+        if stream is None:
+            return
+        while True:
+            raw = stream.readline(_MAX_STREAMED_LINE_BYTES + 1)
+            if not raw:
+                return
+            if len(raw) > _MAX_STREAMED_LINE_BYTES and not raw.endswith(b"\n"):
+                self._skip_rest_of_line(stream)
+                continue  # a line this long is not one of ours: dropped, never buffered whole
+            yield raw.decode("utf-8", errors="replace").rstrip("\r\n")
+
+    @staticmethod
+    def _skip_rest_of_line(stream: IO[bytes]) -> None:
+        while (chunk := stream.readline(_MAX_STREAMED_LINE_BYTES)) and not chunk.endswith(b"\n"):
+            pass
+
+    def wait(self) -> int:
+        return self._process.wait()
+
+    def terminate(self) -> None:
+        if os.name == "posix":
+            import signal
+
+            with contextlib.suppress(ProcessLookupError):
+                os.killpg(self._process.pid, signal.SIGTERM)  # the group: the engine and every tool it started
+        else:
+            self._process.terminate()
+
+
+class SubprocessLauncher:
+    """Starts real programs as ``SubprocessRunner`` runs them: no shell, a built environment, input from bytes only.
+
+    Standard error is inherited, so the program's own log reaches the journal of whoever started it.
+    """
+
+    def spawn(self, argv: Sequence[str], *, stdin: bytes, cwd: str) -> Spawned:
+        process = subprocess.Popen(  # noqa: S603 - argv is a list built by the caller and shell=False
+            list(argv),
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=None,
+            cwd=cwd,
+            env=build_environment(),
+            start_new_session=os.name == "posix",
+        )
+        try:
+            assert process.stdin is not None  # noqa: S101 - narrowing: stdin=PIPE above
+            process.stdin.write(stdin)  # at most a few hundred bytes: far below the pipe buffer, so it cannot block
+            process.stdin.close()
+        except BaseException:
+            process.kill()
+            process.wait()
+            raise
+        return _SpawnedProcess(process)
 
 
 class Commander:

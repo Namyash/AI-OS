@@ -35,6 +35,7 @@ inputs share the prefix) are ignored.
 | `PAI_TOKEN_FILE` | `/run/pai/token` | Absolute path; its directory is created (mode `0750`) if missing. Matches the unit's `RuntimeDirectory=pai`. |
 | `PAI_ENDPOINT_FILE` | `/run/pai/endpoint` | Absolute path, not the same file as `PAI_TOKEN_FILE`; published like the token (see [The endpoint file](#the-endpoint-file)). |
 | `PAI_STATIC_DIR` | `/opt/pai/frontend` | Absolute path of the built UI. It must not be, or contain, `PAI_TOKEN_FILE` or `PAI_DATA_DIR` (symbolic links that exist are resolved), because everything under it is served to the browser. It need not exist (see [The UI](#the-ui)). |
+| `PAI_INSTALL_SOCKET` | `/run/pai-install-helper.sock` | Absolute path of the install helper's socket (see [Install endpoints](#install-endpoints)). Matches the `ListenStream=` of `pai-install-helper.socket`; a test keeps them equal. The file existing is what says "this is an installable live session". |
 | `PAI_SESSION_TTL` | `43200` (12 hours) | Whole seconds, 60 to 604800 (7 days): the absolute lifetime of a browser session. |
 | `PAI_LOG_LEVEL` | `info` | `debug`, `info`, `warning`, `error`, `critical` (case-insensitive). |
 
@@ -42,8 +43,8 @@ The SQLite database is `<PAI_DATA_DIR>/pai.sqlite3`.
 
 The path defaults are the Linux deployment paths, and defaults are validated like any other value. On a development
 machine where `/var/lib/pai` is not an absolute path (Windows: it has no drive), leaving `PAI_DATA_DIR`, `PAI_TOKEN_FILE`,
-`PAI_ENDPOINT_FILE` or `PAI_STATIC_DIR` unset stops the service with exit code 78 naming the variable, rather than creating a
-directory under the root of the current drive. Set all four to absolute paths of your own there.
+`PAI_ENDPOINT_FILE`, `PAI_STATIC_DIR` or `PAI_INSTALL_SOCKET` unset stops the service with exit code 78 naming the variable, rather than creating a
+directory under the root of the current drive. Set all five to absolute paths of your own there.
 
 ### Startup and failing closed
 
@@ -186,6 +187,38 @@ Revokes the session the request was authenticated by (the cookie), and answers `
 token has no session, so nothing is revoked and the answer is the same; a cookie that is already revoked or expired is `401` like any
 other bad credential. Authenticating by cookie means the unsafe-method rule applies: the request must carry the page's own `Origin`.
 
+### Install endpoints
+
+The install wizard's back end (design: [INSTALL_WIZARD_DESIGN.md](../architecture/INSTALL_WIZARD_DESIGN.md)). The backend is unprivileged, so it only
+relays: each route sends one closed operation to the **install helper**, a root service on a Unix socket that only the backend's account can open,
+and checks the shape of the answer before passing it on (an answer of the wrong shape is `502 install_helper_unavailable`, never forwarded).
+The socket exists only on a live session; on an installed system there is no helper and `GET /v1/install/state` says so. All routes are behind the
+usual checks; `POST` routes therefore need the page's own `Origin` when they come from a browser session. No install response is cached
+(`Cache-Control: no-store`). The backend never logs a request body, masks the passphrase in its logs for the length of the call that carries it,
+and masks the recovery key from the moment it is handed out until the user confirms it.
+
+| Route | Does | Success |
+|---|---|---|
+| `GET /v1/install/state` | Where the installation is. | `200 {"available": false}` on a system with no helper; otherwise `200` with `available: true`, `phase` (`idle`, `running`, `succeeded`, `failed`), `progress` (one `{name, state, detail}` per step the installer announced, `state` is `pending`, `running`, `done` or `failed`; a rollback after a failure is appended), `error` (why the last run failed, else empty), `recovery_key` (`none`, `pending` or `acknowledged`), `rules` (`min_passphrase_length`, `max_passphrase_length`) and `defaults` (`hostname`). |
+| `GET /v1/install/disks` | Whole disks, each judged by the installer's own safety rules. | `200 {"disks": [{name, size_bytes, model, removable, eligible, reason, detail}]}`. `reason` and `detail` say why an `eligible: false` disk is refused (for example `live-medium`). `404 install_unavailable` without a helper. |
+| `POST /v1/install` | Starts the installation. | `202` with the state. Body (no other field is accepted): `disk` (kernel name, for example `sda`), `size_bytes` (the size that was shown), `confirm_name` (what the user typed: must equal the disk's name), `username`, `hostname`, `passphrase`. |
+| `POST /v1/install/recovery-key` | Hands out the recovery key, until it is confirmed. A `POST` because it reveals a secret. | `200 {"recovery_key": "..."}` |
+| `POST /v1/install/acknowledge` | The user confirms the recovery key is stored; the installer deletes it. | `200` with the state. |
+| `POST /v1/install/reboot` | Restarts, once the key is confirmed. | `202 {}` |
+
+Refusals use the one error shape with two more fields, `reason` (a stable identifier from the helper's closed vocabulary, `[a-z0-9-]` and at most 40
+characters, else `refused`) and `detail` (one printable line of at most 300 characters):
+
+```json
+{ "error": { "code": "install_refused", "message": "The installer refused this request", "reason": "live-medium", "detail": "..." } }
+```
+
+`start` is refused (`422 install_refused`) when the engine's own rules refuse the disk (`live-medium`, `mounted`, `swap`, `active-mapping`, `too-small`,
+`partition`, `mapper-device`, `read-only`, `not-found`, ...), when `confirm_name` is not the disk's name (`confirmation-mismatch`), when the disk is not
+the size shown (`size-changed`), or when the account name, computer name or passphrase break the installer's rules (`invalid-input`; the detail names the
+field and the rule, never the value). An operation that does not apply to the current phase is `409 install_wrong_phase`: an installation that is running
+or has succeeded cannot be started again (a failed one can), the key can only be fetched while it is `pending`, and the restart needs it `acknowledged`.
+
 ### The UI
 
 Everything no API route claims is answered from `PAI_STATIC_DIR`, for `GET` and `HEAD`, behind the checks above:
@@ -218,7 +251,7 @@ has this exact shape and nothing else:
 { "error": { "code": "unauthorized", "message": "Authentication required" } }
 ```
 
-`code` is stable and machine-readable; `message` is a fixed human-readable sentence per code. Exception text, file paths and secrets
+(`install_refused` adds `reason` and `detail`; see [Install endpoints](#install-endpoints).) `code` is stable and machine-readable; `message` is a fixed human-readable sentence per code. Exception text, file paths and secrets
 never appear in a response body. What the server logs for each kind of failure is listed under [Logging](#logging).
 
 | Status | `code` | When |
@@ -229,11 +262,15 @@ never appear in a response body. What the server logs for each kind of failure i
 | 404 | `not_found` | No such path or file (after authentication). |
 | 405 | `method_not_allowed` | Path exists, method does not. Carries the framework's `Allow` header. |
 | 422 | `validation_error` | Request failed validation. The body does not say which field or echo the input. |
+| 404 | `install_unavailable` | An install route on a system with no install helper (not a live session). |
+| 409 | `install_wrong_phase` | The install operation does not apply to the installation as it is now. |
+| 422 | `install_refused` | The installer said no; `reason` and `detail` say why. |
 | 500 | `internal_error` | Any unexpected failure, including a UI file the service cannot read. |
+| 502 | `install_helper_unavailable` | The install helper did not answer, or answered with something that is not its protocol. |
 | 503 | `database_unavailable` | The database could not be read. |
 | other | `http_error` | Any other HTTP error raised by the framework; same status, message `Request failed`. |
 
-Python code raises the matching class from `backend/core/errors.py`; messages are class constants, so a caller cannot put text in a response.
+Python code raises the matching class from `backend/core/errors.py`; messages are class constants, so a caller cannot put text in a response. The one exception is `InstallRefused`, whose `reason` and `detail` come from the install helper (a trusted local service with a closed vocabulary) and are cleaned and bounded before they are sent.
 
 ## Logging
 
@@ -285,7 +322,7 @@ These are fixed now so the next endpoints follow them.
 
 - Transport: HTTP on loopback only; the checks above apply to every route because they are middleware, not per-route dependencies.
   There is no unauthenticated route and no exemption in `BoundaryGuard`; a new one would need a deliberate, narrow, tested exception.
-- Credentials: a route that must not be reachable by a browser session (it creates credentials, or is for tools only) asks for the
+- Credentials: the install routes are open to a session on purpose (the wizard is a browser page); what limits them is the helper's own rules, not the credential. A route that must not be reachable by a browser session (it creates credentials, or is for tools only) asks for the
   bearer token explicitly, as `POST /v1/session` does (`caller_from_scope` in `backend/api/auth.py`). Every other route is open to a
   session too, so anything that changes state is protected by the Origin rule above, and `GET`/`HEAD` must never change state.
 - Schemas: Pydantic v2 models, request models with `extra="forbid"`; the OpenAPI document is generated from them.

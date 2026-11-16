@@ -21,15 +21,28 @@ export interface RequestOptions {
 interface BackendFailure {
   code: string;
   message: string;
+  reason: string | null;
+  detail: string | null;
 }
 
-/** Backend error envelope: `{"error": {"code": "...", "message": "..."}}`. */
+/**
+ * Backend error envelope: `{"error": {"code": "...", "message": "..."}}`, with `reason` and `detail` on the few errors
+ * that explain themselves (an installer refusal).
+ */
 function readBackendFailure(body: unknown): BackendFailure | null {
   if (!isRecord(body) || !isRecord(body.error)) {
     return null;
   }
-  const { code, message } = body.error;
-  return typeof code === 'string' && typeof message === 'string' ? { code, message } : null;
+  const { code, message, reason, detail } = body.error;
+  if (typeof code !== 'string' || typeof message !== 'string') {
+    return null;
+  }
+  return {
+    code,
+    message,
+    reason: typeof reason === 'string' ? reason : null,
+    detail: typeof detail === 'string' ? truncate(detail) : null,
+  };
 }
 
 const defaultFetch: FetchLike = (input, init) => globalThis.fetch(input, init);
@@ -46,6 +59,10 @@ function resolveSameOrigin(path: string): string {
     throw new TypeError('API requests must target the origin that served this page.');
   }
   return url.href;
+}
+
+function requestHeaders(hasBody: boolean): Record<string, string> {
+  return hasBody ? { Accept: 'application/json', 'Content-Type': 'application/json' } : { Accept: 'application/json' };
 }
 
 function isSyntaxError(error: unknown): boolean {
@@ -78,6 +95,12 @@ async function failureFromResponse(response: Response): Promise<ApiError> {
   const details: ApiErrorDetails = { status: response.status };
   if (failure) {
     details.code = failure.code;
+    if (failure.reason !== null) {
+      details.reason = failure.reason;
+    }
+    if (failure.detail !== null) {
+      details.detail = failure.detail;
+    }
   }
   if (response.status === 401) {
     return new ApiError('unauthorized', 'The backend did not accept this window: it has no valid session.', details);
@@ -89,7 +112,7 @@ async function failureFromResponse(response: Response): Promise<ApiError> {
 }
 
 /**
- * The only way the UI talks to the backend. Same-origin GET requests.
+ * The only way the UI talks to the backend. Same-origin requests: GET to read, POST (a JSON body or none) to act.
  *
  * The page holds no credential. The kiosk launcher installs an HttpOnly session cookie that the browser attaches to
  * same-origin requests by itself, so this code neither sees nor sends a secret. A request without a valid session is
@@ -112,7 +135,31 @@ export class ApiClient {
    * origin (a programming error) or a page with no usable origin (for example one opened from a file: URL).
    * A `signal` that is already aborted rejects as `aborted` without calling the transport.
    */
-  async get<T>(path: string, guard: (value: unknown) => value is T, { signal }: RequestOptions = {}): Promise<T> {
+  get<T>(path: string, guard: (value: unknown) => value is T, options: RequestOptions = {}): Promise<T> {
+    return this.#send('GET', path, undefined, guard, options);
+  }
+
+  /**
+   * POSTs to `path` (with `body` as JSON when there is one) and returns the JSON reply once `guard` accepts it.
+   * Failures are reported exactly as for `get`. The browser adds the `Origin` header to a same-origin POST by itself,
+   * which is what the backend's guard requires of a request that rides on the session cookie.
+   */
+  post<T>(
+    path: string,
+    body: unknown,
+    guard: (value: unknown) => value is T,
+    options: RequestOptions = {},
+  ): Promise<T> {
+    return this.#send('POST', path, body, guard, options);
+  }
+
+  async #send<T>(
+    method: 'GET' | 'POST',
+    path: string,
+    body: unknown,
+    guard: (value: unknown) => value is T,
+    { signal }: RequestOptions,
+  ): Promise<T> {
     const url = resolveSameOrigin(path);
     if (signal?.aborted) {
       throw new ApiError('aborted', 'The request was cancelled.');
@@ -129,8 +176,9 @@ export class ApiClient {
 
     try {
       const response = await this.#fetch(url, {
-        method: 'GET',
-        headers: { Accept: 'application/json' },
+        method,
+        headers: requestHeaders(body !== undefined),
+        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
         signal: request.signal,
         // The session cookie is the only credential and it travels with same-origin requests only (this is the
         // fetch default, written out because the whole sign-in rests on it). No cached copies, no referrer, and no
@@ -143,13 +191,13 @@ export class ApiClient {
       if (!response.ok) {
         throw await failureFromResponse(response);
       }
-      const body = await readJson(response);
-      if (!guard(body)) {
+      const reply = await readJson(response);
+      if (!guard(reply)) {
         throw new ApiError('invalid-response', 'The backend reply did not have the expected shape.', {
           status: response.status,
         });
       }
-      return body;
+      return reply;
     } catch (error) {
       if (error instanceof ApiError) {
         throw error;

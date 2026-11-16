@@ -1,0 +1,72 @@
+# pai-lint: root-justified: the helper runs the installer engine for the wizard, and the engine partitions and formats a disk, opens a dm-crypt volume, mounts the target, copies the running root with its ownership and modes, runs chroot tools and installs a boot loader; none of that can be done by an account that is not root. The helper itself only answers six closed operations on a socket that only the backend's account can open (see pai-install-helper.socket), and it exists only on a live session. The sandbox below is the one of pai-install-auto.service, which runs the same engine, because the helper's child process inherits it; the engine's own safety rules (installer/, docs/architecture/INSTALLER_DESIGN.md) stay the control over the one disk it may touch.
+# pai-lint: waive CapabilityBoundingSet: the engine's, measured under pai-install-auto.service (see the waivers there for each capability). CAP_SYS_ADMIN is what mount(2), the device-mapper ioctls of cryptsetup and the partition-table re-read need; there is no narrower capability for them. The set leaves out CAP_SYS_MODULE, CAP_SYS_BOOT, CAP_SYS_TIME, CAP_SYS_PTRACE, CAP_SYS_RAWIO, CAP_NET_ADMIN, CAP_NET_RAW, CAP_BPF, CAP_KILL and the rest. SYS_CHROOT: chroot into the target. MKNOD: device nodes of the copied root. DAC_OVERRIDE, DAC_READ_SEARCH, FOWNER, FSETID, CHOWN: rsync and the chroot tools write files of other owners. SETFCAP: rsync -X restores file capabilities. IPC_LOCK: cryptsetup locks key memory. SETUID, SETGID: apt-get purge in the chroot drops to its _apt user.
+# pai-lint: waive AmbientCapabilities: CAP_SETUID and CAP_SETGID only. Measured under the real unit sandbox (systemd 257): with NoNewPrivileges=yes, listing them in CapabilityBoundingSet is not enough, apt-get purge in the chroot still fails when it drops to its _apt user; making them ambient fixes it while NoNewPrivileges stays on. The engine child inherits them; the helper itself never changes user.
+# pai-lint: waive PrivateDevices: the engine opens the target disk and its partitions by their /dev nodes, and cryptsetup creates /dev/mapper entries through udev; a private /dev has neither. The helper also reads /sys/block to list disks.
+# pai-lint: waive ProtectKernelTunables: partitioning and formatting make the kernel and udev write the uevent and holder files under /sys and read /proc/sys/crypto; with these read-only the partition and mapping events of the target disk never fire.
+# pai-lint: waive ProtectKernelModules: the target is a copy of the running root, and this setting hides /usr/lib/modules in the unit's mount namespace, so rsync would leave the kernel modules out of the installed system, which then could not boot (the initramfs is built from them).
+# pai-lint: waive RestrictSUIDSGID: the target is a copy of the running root, which contains setuid and setgid programs (mount, su, passwd, chage, ...); with this setting every chmod that sets such a bit fails.
+# pai-lint: waive ProcSubset: the engine and the disk list read /proc/swaps, /proc/partitions, /proc/devices and /proc/crypto, which ProcSubset=pid hides. ProtectProc=invisible still hides every other account's processes.
+# pai-lint: waive UMask: the engine writes the target's configuration files (hostname, fstab, crypttab, GRUB defaults) with the default mode; under UMask=0077 they would be 0600, unreadable for the non-root services of the installed system. The files that are secrets (the recovery key, the plan) are created with an explicit 0600, not by the umask.
+# pai-lint: waive SystemCallFilter: chroot is in @privileged and mount in @mount, which the baseline removes or never allows, and rsync's chown, setfcap and mknod are in @privileged as well. The filter stays an allow list (@system-service plus @privileged, @resources, @mount and @sync) and denies, with EPERM instead of a kill, what no step needs: @module, @reboot, @swap, @raw-io, @cpu-emulation, @obsolete, @debug and @clock.
+[Unit]
+Description=Private AI OS install helper (the wizard's privileged half)
+Documentation=file:///opt/pai/installer/helper/__init__.py
+Requires=pai-install-helper.socket
+After=pai-install-helper.socket systemd-udevd.service local-fs.target
+# A live session only, and not an unattended install; the socket carries the same conditions, this keeps the service from
+# being started by hand elsewhere.
+ConditionKernelCommandLine=boot=live
+ConditionKernelCommandLine=!pai.install=auto
+
+[Service]
+Type=simple
+User=root
+WorkingDirectory=/opt/pai
+# -s: no per-user site directory. The accounts the helper answers are named here; the socket file's own owner and mode
+# (pai-install-helper.socket) are what keep every other account out, this is the second check, made on the kernel's
+# report of who is calling.
+ExecStart=/usr/bin/python3 -s -m installer.helper --allow-user pai
+Environment=PYTHONDONTWRITEBYTECODE=1
+SyslogIdentifier=pai-install-helper
+# The helper's own log goes to the journal; it never contains a request body, and the engine's log is redacted.
+StandardOutput=journal
+StandardError=journal
+# No restart: a helper that died during an installation leaves a half-written disk that a person must look at; the
+# socket stays, and the next connection starts a fresh helper that reports an idle installation.
+Restart=no
+# The passphrase passes through this process; a crash must not write it to a core file.
+LimitCORE=0
+# /run/pai-install holds the engine's work directory, its plan and the recovery key; /run/cryptsetup is cryptsetup's lock
+# directory. Both are made root-only and removed when the unit stops.
+RuntimeDirectory=pai-install cryptsetup
+RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=no
+# The target filesystems are mounted below /mnt (ProtectSystem=strict leaves the rest of the tree read-only).
+ReadWritePaths=/run/pai-install /mnt
+
+NoNewPrivileges=yes
+CapabilityBoundingSet=CAP_SYS_ADMIN CAP_SYS_CHROOT CAP_MKNOD CAP_DAC_OVERRIDE CAP_DAC_READ_SEARCH CAP_FOWNER CAP_FSETID CAP_CHOWN CAP_SETFCAP CAP_IPC_LOCK CAP_SETUID CAP_SETGID
+AmbientCapabilities=CAP_SETUID CAP_SETGID
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=no
+ProtectKernelTunables=no
+ProtectKernelModules=no
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+ProcSubset=all
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=no
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service @privileged @resources @mount @sync
+SystemCallErrorNumber=EPERM
+RestrictAddressFamilies=AF_UNIX
+IPAddressDeny=any
+UMask=0022

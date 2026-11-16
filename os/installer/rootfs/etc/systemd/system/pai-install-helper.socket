@@ -1,0 +1,27 @@
+# The socket the install wizard's backend talks to (installer/helper, docs/architecture/INSTALL_WIZARD_DESIGN.md).
+#
+# systemd owns the socket: it creates it with this owner and mode and starts pai-install-helper.service on the first
+# connection, so the helper never creates or re-permissions a socket itself. Only the backend's own account may
+# connect (mode 0600): not the kiosk account, which shares the backend's group to read the token.
+#
+# Live sessions only: on an installed system the condition fails, the socket does not exist, and the backend reports
+# that installation is not available. Not on an unattended provisioning boot either (pai.install=auto): that boot already
+# has an installer running, and a second engine started from the wizard would share its work directory and mapping name.
+#
+# backend/core/config.py (DEFAULT_INSTALL_SOCKET) names the same path; a test keeps the two equal.
+[Unit]
+Description=Private AI OS install helper socket (live sessions only)
+ConditionKernelCommandLine=boot=live
+ConditionKernelCommandLine=!pai.install=auto
+
+[Socket]
+ListenStream=/run/pai-install-helper.sock
+SocketUser=pai
+SocketGroup=pai
+SocketMode=0600
+Accept=no
+# One connection at a time is all the helper serves; a few may wait.
+Backlog=8
+
+[Install]
+WantedBy=sockets.target

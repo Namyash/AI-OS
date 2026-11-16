@@ -1,8 +1,9 @@
-import { act, render, screen, within } from '@testing-library/react';
+import { act, render, screen, waitFor, within } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import { App } from './App';
 import type { FetchLike } from './services/api-client';
 import { HEALTH_BODY, hangingFetch, jsonResponse, makeClient, unauthorizedResponse } from './test/fakes';
+import { fakeInstallBackend } from './test/install-fakes';
 
 function renderApp(fetch: FetchLike) {
   return render(<App client={makeClient(fetch)} />);
@@ -43,7 +44,11 @@ describe('App shell: truthful state', () => {
       ),
     ).toBeInTheDocument();
     expect(screen.queryByText('Backend connected')).not.toBeInTheDocument();
-    expect(fetch).toHaveBeenCalledTimes(1);
+    // Nothing is retried after a 401: one health check and one question to the installer, each asked once.
+    const asked = fetch.mock.calls.map(([url]) => new URL(url).pathname);
+    expect(asked.filter((path) => path === '/health')).toHaveLength(1);
+    expect(asked.filter((path) => path === '/v1/install/state')).toHaveLength(1);
+    expect(asked).toHaveLength(2);
   });
 
   it('labels the network state as reported by the browser and follows it', async () => {
@@ -66,6 +71,40 @@ describe('App shell: truthful state', () => {
     expect(header.getByRole('heading', { level: 1, name: 'Private AI OS' })).toBeInTheDocument();
     expect(header.getByText('No model loaded')).toBeInTheDocument();
     expect(header.getByText('Model support is not part of this build yet.')).toBeInTheDocument();
+  });
+});
+
+describe('App shell: the install wizard', () => {
+  it('shows the wizard instead of the conversation when the backend says this is an installable live session', async () => {
+    const backend = fakeInstallBackend();
+
+    renderApp(backend.fetch);
+
+    expect(await screen.findByRole('main', { name: 'Installation' })).toBeInTheDocument();
+    expect(screen.queryByRole('main', { name: 'Conversation' })).not.toBeInTheDocument();
+    expect(await screen.findByRole('radio', { name: /Virtual disk/ })).toBeInTheDocument();
+  });
+
+  it('keeps the header and the status bar the boot self-check looks for, so the kiosk still reports itself up', async () => {
+    renderApp(fakeInstallBackend().fetch);
+    await screen.findByRole('main', { name: 'Installation' });
+
+    const shell = document.querySelector('#root .app-shell, .app-shell');
+    expect(shell).not.toBeNull();
+    expect(within(shell as HTMLElement).getByRole('banner')).toBeInTheDocument();
+    expect(await within(shell as HTMLElement).findByText('Backend connected')).toBeInTheDocument();
+    expect(shell?.querySelector('section[aria-label="System status"] [role="status"]')).not.toBeNull();
+  });
+
+  it('shows the conversation on a system that cannot be installed from', async () => {
+    const backend = fakeInstallBackend();
+    backend.unavailable = true;
+
+    renderApp(backend.fetch);
+
+    expect(await screen.findByRole('main', { name: 'Conversation' })).toBeInTheDocument();
+    await waitFor(() => expect(backend.calls.some((call) => call.path === '/v1/install/state')).toBe(true));
+    expect(screen.queryByRole('main', { name: 'Installation' })).not.toBeInTheDocument();
   });
 });
 

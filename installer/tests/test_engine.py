@@ -182,6 +182,20 @@ def test_every_step_is_reported_start_then_done_and_the_result_comes_last() -> N
     assert all(line == json.dumps(json.loads(line), separators=(",", ":")) for line in run.out.getvalue().splitlines())
 
 
+def test_the_plan_event_comes_first_and_lists_every_step_in_order() -> None:
+    run = scenario()
+    run.run()
+    assert run.events[0] == {"event": "plan", "steps": [step.name for step in run.engine.steps()]}
+    assert [event["event"] for event in run.events].count("plan") == 1
+
+
+def test_a_refused_target_still_announces_the_plan_before_the_failed_step() -> None:
+    run = scenario(target={"by_id": "no-such-disk"})
+    assert run.run() is False
+    assert run.events[0]["event"] == "plan"
+    assert run.steps[0] == ("resolve-target", "start")
+
+
 def test_verification_precedes_anything_that_depends_on_it() -> None:
     run = scenario()
     run.run()

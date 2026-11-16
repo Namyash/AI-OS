@@ -65,7 +65,10 @@ class Machine:
         for directory in (self.root / "etc" / "sudoers.d", self.bin, self.state):
             directory.mkdir(parents=True)
         for name, body in {"usermod": FAKE_USERMOD, "gpasswd": FAKE_GPASSWD}.items():
-            (self.bin / name).write_text(body, encoding="utf-8", newline="\n")
+            fake = self.bin / name
+            fake.write_text(body, encoding="utf-8", newline="\n")
+            # Git Bash on Windows runs a script without this bit; on Linux the shell skips it and runs the real tool.
+            fake.chmod(0o755)
         self.set_accounts({"root": (0, "*"), "daemon": (1, "*"), "nobody": (65534, "*")})
         self.set_group("sudo", [])
 

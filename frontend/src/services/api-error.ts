@@ -14,6 +14,8 @@ export type ApiErrorKind = 'unauthorized' | 'timeout' | 'network' | 'http' | 'in
 export interface ApiErrorDetails {
   status?: number;
   code?: string;
+  reason?: string;
+  detail?: string;
 }
 
 export class ApiError extends Error {
@@ -22,6 +24,10 @@ export class ApiError extends Error {
   readonly status: number | null;
   /** Machine-readable code from the backend's `{"error": {"code", "message"}}` body, otherwise null. */
   readonly code: string | null;
+  /** Why the backend refused, from its closed vocabulary (for example `live-medium`), when it said; otherwise null. */
+  readonly reason: string | null;
+  /** The backend's one line of explanation that goes with `reason`, when it sent one; otherwise null. */
+  readonly detail: string | null;
 
   constructor(kind: ApiErrorKind, message: string, details: ApiErrorDetails = {}) {
     super(message);
@@ -29,5 +35,7 @@ export class ApiError extends Error {
     this.kind = kind;
     this.status = details.status ?? null;
     this.code = details.code ?? null;
+    this.reason = details.reason ?? null;
+    this.detail = details.detail ?? null;
   }
 }

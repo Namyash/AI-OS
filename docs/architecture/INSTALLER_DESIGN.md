@@ -75,4 +75,4 @@ fstab and crypttab by UUID; kernel root on the mapper device; `update-initramfs`
 
 ## Out of scope
 
-The wizard UI in the kiosk (M1.5b), disk resizing or dual boot, LVM, swap, Secure Boot, TPM unlock, OS upgrades.
+The wizard UI in the kiosk (built in M1.5b: [INSTALL_WIZARD_DESIGN](INSTALL_WIZARD_DESIGN.md)), disk resizing or dual boot, LVM, swap, Secure Boot, TPM unlock, OS upgrades.

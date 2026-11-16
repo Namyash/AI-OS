@@ -28,16 +28,21 @@ The guest cannot enforce these; they are controlled by the host. Disable:
 
 The installer **engine** exists and is tested end to end under QEMU: it installs the live system onto a blank disk with an encrypted root
 (LUKS2, argon2id, your passphrase plus a random recovery key), BIOS and UEFI bootloaders, and no default account; the installed system boots,
-asks for the passphrase at startup, and passes the same security self-checks as the live image. What does **not** exist yet is the guided
-screen that asks for the passphrase and disk inside the interface: today the installer is driven by a plan file
-(`docs/development/INSTALLER.md`, `docs/development/INSTALL_TESTING.md`), meant for provisioning and testing. It has not been run on VMware,
-VirtualBox or real hardware.
+asks for the passphrase at startup, and passes the same security self-checks as the live image. The **install wizard** in the interface (disk,
+account, passphrase, a typed confirmation, progress, the recovery key, restart) is built and tested, and **was driven end to end under QEMU on the built ISO**: real key presses in the real kiosk
+chose the disk and typed the passphrase, the installation ran, the recovery key was shown and confirmed, and the installed system asked for that
+passphrase at its screen and opened (`docs/development/INSTALL_TESTING.md`). The plan-file install (`docs/development/INSTALLER.md`) remains for
+provisioning and testing. Nothing has been run on VMware, VirtualBox or real hardware, or on a real display.
 
-## Target install flow (once the wizard exists)
+## Install flow
 
-1. Boot the ISO; the interface offers to install.
-2. Choose the target disk (it will be erased), choose your encryption passphrase (at least 12 characters) and store the recovery key it displays once. **Losing both makes your data unrecoverable.**
-3. First boot: type the passphrase at the unlock prompt, then create your account, pick or download a model, resource check, interface opens.
+1. Boot the ISO; the interface opens on the installer (on an installed system it opens on the assistant instead).
+2. Choose the target disk (it will be erased; the disk you booted from cannot be chosen), name the account and the computer, choose your encryption
+   passphrase (at least 12 characters, typed twice), then type the disk's name to confirm.
+3. Wait for the installation, then write down the **recovery key** it shows. It is shown on request and can be shown again until you confirm you
+   have kept it; after that it cannot be shown again. **Losing both the passphrase and the key makes your data unrecoverable.**
+4. Remove the installation medium and restart. Next: type the passphrase at the unlock prompt. (Creating the account's sign-in, picking a model and
+   the resource check are later phases.)
 
 Limits worth knowing now: `/boot` is not encrypted (a GRUB limitation with LUKS2/argon2id), and a malicious host can still read the running VM
 (see the [threat model](../security/THREAT_MODEL.md)).

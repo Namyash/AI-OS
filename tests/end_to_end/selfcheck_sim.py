@@ -636,6 +636,7 @@ class Sim:
             # On the image these are the defaults; a Windows checkout has no absolute default path to validate.
             "PAI_ENDPOINT_FILE": self.endpoint_file.as_posix(),
             "PAI_STATIC_DIR": self.static_dir.as_posix(),
+            "PAI_INSTALL_SOCKET": (self.state / "install.sock").as_posix(),
             **overrides,
         }
         return " ".join(f"{name}={value}" for name, value in variables.items() if value is not None)

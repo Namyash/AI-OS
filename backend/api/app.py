@@ -12,10 +12,12 @@ from starlette.concurrency import run_in_threadpool
 from backend.api.auth import TokenAuthenticator, issue_token, publish_file
 from backend.api.errors import install_error_handlers
 from backend.api.health import health_router
+from backend.api.install import install_router
 from backend.api.security import BoundaryGuard
 from backend.api.sessions import SessionStore, session_router
 from backend.api.static import install_static_ui
 from backend.core.config import DATA_DIR_MODE, Settings
+from backend.core.install_helper import InstallHelper, SocketInstallHelper
 from backend.core.logging import register_secret
 from backend.core.version import __version__
 from backend.database import migrate
@@ -55,7 +57,8 @@ async def _start(settings: Settings, authenticator: TokenAuthenticator) -> None:
     )
 
 
-def create_app(settings: Settings) -> FastAPI:
+def create_app(settings: Settings, install_helper: InstallHelper | None = None) -> FastAPI:
+    """The application. ``install_helper`` serves the install wizard; the default is the helper's socket."""
     authenticator = TokenAuthenticator()
     sessions = SessionStore(settings.session_ttl)  # per start: a restart ends every session
 
@@ -72,5 +75,6 @@ def create_app(settings: Settings) -> FastAPI:
     install_error_handlers(app)
     app.include_router(health_router(settings.database_path))
     app.include_router(session_router(sessions))
+    app.include_router(install_router(install_helper or SocketInstallHelper(settings.install_socket)))
     install_static_ui(app, settings.static_dir)  # answers only what no route claims
     return app

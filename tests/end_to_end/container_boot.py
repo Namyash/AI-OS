@@ -116,9 +116,10 @@ def validate_extra_kernel_args(text: str) -> str:
     return words
 
 
-def machine_options(memory_mib: int, cpus: int) -> list[str]:
-    """The emulated machine every boot of the tests uses: software emulation, the serial console on stdio, no
-    monitor."""
+def machine_options(memory_mib: int, cpus: int, monitor: str = "none") -> list[str]:
+    """The emulated machine every boot of the tests uses: software emulation, the serial console on stdio, and no
+    monitor unless the test drives the guest's keyboard and screen (`monitor` is then a QEMU chardev, for example
+    ``unix:/work/monitor.sock,server,nowait``)."""
     return [
         QEMU_BINARY,
         "-accel", "tcg",  # no hypervisor on the dev machine; see docs/development/BOOT_TESTING.md
@@ -127,7 +128,7 @@ def machine_options(memory_mib: int, cpus: int) -> list[str]:
         "-m", str(memory_mib),
         "-smp", str(cpus),
         "-nographic",
-        "-monitor", "none",
+        "-monitor", monitor,
         "-serial", "stdio",
         "-no-reboot",  # a guest reboot ends the run instead of looping through boots
     ]  # fmt: skip
@@ -153,6 +154,7 @@ def qemu_command(
     kernel_args: str = KERNEL_ARGS,
     extra_kernel_args: str = "",
     extra_args: Sequence[str] = (),
+    monitor: str = "none",
 ) -> list[str]:
     """QEMU command line: software emulation, serial console on stdio, ISO as a read-only CD-ROM, restricted NIC.
 
@@ -161,7 +163,7 @@ def qemu_command(
     """
     extra = validate_extra_kernel_args(extra_kernel_args)
     return [
-        *machine_options(memory_mib, cpus),
+        *machine_options(memory_mib, cpus, monitor),
         "-kernel", kernel.as_posix(),
         "-initrd", initrd.as_posix(),
         "-append", f"{kernel_args} {extra}" if extra else kernel_args,

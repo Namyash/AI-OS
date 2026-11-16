@@ -357,3 +357,65 @@ def installed_boot_problems(
     if echoed_secret:
         problems.append("the passphrase appeared on the console (scrubbed from the saved log): a secret was printed")
     return problems
+
+
+# ---- the wizard run --------------------------------------------------------------------------------
+
+WIZARD_DONE_LINE = "[pai-e2e] wizard: done"
+WIZARD_ERROR_MARKER = "[pai-e2e] wizard: ERROR:"
+# What the installer helper logs (its journal is on the console for this run), in the order a wizard install makes it.
+# Each is a request that only the wizard's page can have made.
+WIZARD_HELPER_LINES: tuple[tuple[str, str], ...] = (
+    ("operation disks done", "the page never listed the disks through the helper"),
+    ("operation start done", "the helper never accepted the start request"),
+    ("installation started on", "the helper never started the engine"),
+    ("installation succeeded", "the helper never reported a successful installation"),
+    ("operation recovery-key done", "the page was never given the recovery key"),
+    ("operation acknowledge done", "the recovery key was never confirmed"),
+    ("operation reboot done", "the restart was never requested"),
+)
+
+
+def wizard_problems(output: str, *, timed_out: bool, exited_by_itself: bool, echoed_secret: bool) -> list[str]:
+    """Why this console is not a wizard run that installed the system and restarted the guest; empty when it is."""
+    problems: list[str] = []
+    if timed_out:
+        problems.append("the wizard run did not finish within the timeout")
+    for line in output.splitlines():
+        if WIZARD_ERROR_MARKER in line:
+            problems.append(line[line.index(WIZARD_ERROR_MARKER) :].strip()[:600])
+    if WIZARD_DONE_LINE not in output:
+        problems.append("the driver did not report that every stage was done")
+    for needle, meaning in WIZARD_HELPER_LINES:
+        if needle not in output:
+            problems.append(f"{meaning} (no console line says {needle!r})")
+    if "installation failed" in output:
+        problems.append("the helper reported that the installation failed")
+    if not exited_by_itself and not timed_out:
+        problems.append("the guest did not end the run by itself after the restart")
+    if echoed_secret:
+        problems.append("the passphrase appeared on the console (scrubbed from the saved log): a secret was printed")
+    return problems
+
+
+INSTALLED_DONE_LINE = "[pai-e2e] installed: done"
+INSTALLED_ERROR_MARKER = "[pai-e2e] installed: ERROR:"
+
+
+def installed_by_screen_problems(
+    output: str, *, timed_out: bool, exited_by_itself: bool, echoed_secret: bool
+) -> list[str]:
+    """Why this console is not an installed system that unlocked with the typed passphrase and showed the assistant."""
+    problems: list[str] = []
+    if timed_out:
+        problems.append("the installed boot did not finish within the timeout")
+    for line in output.splitlines():
+        if INSTALLED_ERROR_MARKER in line:
+            problems.append(line[line.index(INSTALLED_ERROR_MARKER) :].strip()[:600])
+    if INSTALLED_DONE_LINE not in output:
+        problems.append("the driver did not report that the installed system unlocked and showed the assistant")
+    if not exited_by_itself and not timed_out:
+        problems.append("the driver did not end the run by itself")
+    if echoed_secret:
+        problems.append("the passphrase appeared on the console (scrubbed from the saved log): a secret was printed")
+    return problems

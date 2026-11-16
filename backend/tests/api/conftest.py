@@ -24,6 +24,7 @@ def settings(tmp_path: Path) -> Settings:
             "PAI_TOKEN_FILE": str(tmp_path / "runtime" / "token"),
             "PAI_ENDPOINT_FILE": str(tmp_path / "runtime" / "endpoint"),
             "PAI_STATIC_DIR": str(tmp_path / "ui"),  # not created: the API tests run without a UI unless one is made
+            "PAI_INSTALL_SOCKET": str(tmp_path / "runtime" / "install.sock"),  # nothing listens: no installer
         }
     )
 

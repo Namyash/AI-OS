@@ -19,7 +19,8 @@ ENV DEBIAN_FRONTEND=noninteractive
 # qemu-system-x86: the emulator; xorriso: lists the ISO and extracts the kernel and initrd without mounting it
 # (no privileges needed); python3: runs container_boot.py and container_install.py; ovmf: UEFI firmware for the install
 # test's boot of the installed disk (its descriptor in /usr/share/qemu/firmware tells container_install.py which files to
-# use). --no-install-recommends keeps GUI/audio/USB stacks out. /disks, owned by the account, is where the install test
+# use); tesseract-ocr (with the English data): reads the guest's screen for the wizard test, which types on the guest's
+# keyboard and waits for text to appear. --no-install-recommends keeps GUI/audio/USB stacks out. /disks, owned by the account, is where the install test
 # mounts its throwaway volume: a new volume takes its owner from the image, so it is writable.
 RUN sed -i \
         -e "s|http://deb.debian.org/debian-security|http://snapshot.debian.org/archive/debian-security/${SNAPSHOT}|" \
@@ -28,7 +29,7 @@ RUN sed -i \
     && ! grep -q 'deb\.debian\.org' /etc/apt/sources.list.d/debian.sources \
     && echo 'Acquire::Check-Valid-Until "false";' > /etc/apt/apt.conf.d/50snapshot \
     && apt-get update \
-    && apt-get install -y --no-install-recommends qemu-system-x86 xorriso python3 ovmf \
+    && apt-get install -y --no-install-recommends qemu-system-x86 xorriso python3 ovmf tesseract-ocr tesseract-ocr-eng \
     && rm -rf /var/lib/apt/lists/* \
     && useradd --system --no-create-home --shell /usr/sbin/nologin pai-e2e \
     && mkdir /disks \

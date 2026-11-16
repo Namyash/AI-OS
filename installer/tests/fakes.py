@@ -215,6 +215,8 @@ class FakeSystem:
             )
         if path in self.files:
             return self.files[path]
+        if path in self.secret_files:
+            return self.secret_files[path][0]
         raise FileNotFoundError(path)
 
     def listdir(self, path: str) -> list[str]:

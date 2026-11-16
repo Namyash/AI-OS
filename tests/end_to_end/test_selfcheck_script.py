@@ -751,7 +751,8 @@ SCENARIOS: list[Scenario] = [
     Scenario(
         "listener-allow-never-covers-a-mapped-wildcard-bind",
         _listener("udp6", ipv6_hex(f"::ffff:{WILDCARD_V4}"), 546, STATE_UNCONNECTED),
-        {"no-external-listeners": "udp6 [::ffff:0:0]:546"},
+        # Python 3.12 writes the mapped wildcard ::ffff:0:0 and 3.13 (Debian 13's) ::ffff:0.0.0.0; both start like this.
+        {"no-external-listeners": "udp6 [::ffff:0"},
     ),
     Scenario(
         "listener-allow-is-per-port",

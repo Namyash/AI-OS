@@ -8,6 +8,7 @@ the plan and event reference, what each safety rule does in code, how it is test
 | Part | Where |
 |---|---|
 | The engine, `python3 -m installer` (standard library only, imports nothing from `backend/` or `kiosk/`) | [`installer/`](../../installer/README.md) |
+| The install helper, `python3 -m installer.helper`: the root service the wizard talks to (see [The install helper](#the-install-helper-wizard-back-end)) | `installer/helper/` |
 | Unit tests on a fake machine | `installer/tests/` |
 | Real-tools test in a privileged container | `installer/tests/integration/` |
 | Installation of the package on the image (`/opt/pai/installer`), the unattended unit, the QEMU install test | image integration, not part of this milestone's code |
@@ -49,6 +50,7 @@ Messages name the field and the rule, never the value (a rejected passphrase is 
 ## Events
 
 ```json
+{"event":"plan","steps":["resolve-target","find-source","prepare-recovery-key","wipe", "..."]}
 {"event":"step","name":"luks-format","state":"start","detail":""}
 {"event":"step","name":"luks-format","state":"done","detail":"LUKS2 container created on /dev/sda4"}
 {"event":"step","name":"mount","state":"failed","detail":"mount failed (exit 32): ..."}
@@ -56,13 +58,40 @@ Messages name the field and the rule, never the value (a rejected passphrase is 
 {"event":"result","ok":false,"error":"step mount failed: mount failed (exit 32): ..."}
 ```
 
-Steps, in order: `resolve-target`, `find-source`, `prepare-recovery-key` (these three change nothing), `wipe`, `partition`,
+The first event is `plan`: the names of every step, in the order they will run, so a front end can show progress without carrying its
+own copy of the list (`rollback` is not in it: it only appears after a failure). Steps, in order: `resolve-target`, `find-source`, `prepare-recovery-key` (these three change nothing), `wipe`, `partition`,
 `verify-layout`, `luks-format`, `luks-recovery-key`, `luks-verify`, `luks-open`, `mkfs`, `identify-filesystems`, `mount`,
 `copy-system`, `configure-files`, `chroot-mounts`, `remove-live-session`, `accounts`, `machine-id`, `initramfs`,
 `bootloader`, `verify-installation`, `close`, `after`. After a failure a `rollback` step is reported (`done`, or `failed`
 with what could not be released) and then the `result` event. Every text is redacted before it is written and cut at
 2000 characters. The `after` action is queued with `systemctl --no-block`, so the result event is written before the
 machine goes down.
+
+## The install helper (wizard back end)
+
+`python3 -m installer.helper --allow-user NAME` is what the kiosk wizard's backend talks to
+([INSTALL_WIZARD_DESIGN](../architecture/INSTALL_WIZARD_DESIGN.md) has the decision and the alternatives). It is a small root service that is
+started by `pai-install-helper.socket` (systemd owns the socket: mode 0600, owner `pai`, live sessions only) and answers one JSON line per
+connection from a closed set of operations. It runs this engine as a child process with the passphrase on its standard input, so the engine is the one
+that was tested and the helper adds no way to run anything else.
+
+| Module | Responsibility |
+|---|---|
+| `helper/protocol.py` | The wire protocol: operations (`state`, `disks`, `start`, `recovery-key`, `acknowledge`, `reboot`), strict per-operation fields, one answer line, never raises, never logs a request body. |
+| `helper/job.py` | The one installation: phase (`idle`, `running`, `succeeded`, `failed`), progress from the engine's events, the plan (validated with `installer.plan`, so the rules for names and passphrases live in one place), the extra confirmations (typed disk name, size as shown), the recovery key's lifetime. |
+| `helper/disks.py` | Whole disks from `/sys/block`, each judged by `installer.target.resolve_target`: the wizard offers exactly what the engine would accept. |
+| `helper/server.py` | systemd socket activation (`LISTEN_FDS`), the caller's uid from `SO_PEERCRED`, a 5 s deadline and a 16 KiB limit per connection, one connection at a time. |
+| `helper/cli.py`, `helper/errors.py` | Start-up (root only; 77 not root, 78 bad arguments or not socket-activated) and the error vocabulary (`bad-request`, `refused` with a `reason`, `wrong-phase`, `unavailable`, `internal`). |
+
+What it refuses on `start`, before anything is written: a disk the engine's safety rules refuse; a `confirm_name` that is not the disk's name; a
+`size_bytes` that is not the disk's size now (the list changed since the user looked); an invalid account name, computer name or passphrase; and any
+second start after a success (a failed run may be started again). The plan it writes has no secret in it (`passphrase_source: "stdin"`,
+`after: "none"`, default key derivation) and is mode 0600; the recovery key is the file the engine writes and is readable through `recovery-key`
+until `acknowledge` deletes it, and `reboot` is refused before that.
+
+Tests: `installer/tests/test_helper_*.py` (job, protocol, disks, server, command line) on the same fake machine, with a fake engine that plays
+scripted events; the Linux-only ones use a real Unix socket and the kernel's `SO_PEERCRED`. The units are held to the engine's sandbox by
+`tests/security/test_install_wizard.py`, which also runs the real helper behind the real backend routes end to end.
 
 ## Safety rules, as implemented
 
@@ -178,6 +207,6 @@ does not boot. Specific things that test must confirm: that `update-initramfs -u
 * A plan with `"passphrase_source": "plan"` leaves the passphrase in a file the installer neither wipes nor protects.
 * Nothing checks that `username` is free in the copied system before the copy; `useradd` fails the step later and the run
   rolls back.
-* The recovery key is shown through its file only; wiping `/run/pai-install` (a tmpfs) is the caller's job after it was shown.
+* The recovery key is shown through its file only; wiping `/run/pai-install` (a tmpfs) is the caller's job after it was shown (the install helper deletes it when the user confirms).
 * The log (stderr) records every command's argv, which never holds a secret by construction; command output is not logged
   except in failure messages (redacted, last 800 characters).

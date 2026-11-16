@@ -12,9 +12,11 @@ e2fsprogs, rsync, GRUB for BIOS and UEFI; **not** os-prober, which `tests/securi
 | `rootfs/usr/lib/pai/install-auto.sh` | Waits for udev, finds the device labelled `PAI-PLAN`, mounts it read-only (`ro,nosuid,nodev,noexec`), checks `plan.json` is a regular file of at most 1 MiB, runs `python3 -s -B -m installer --plan <file>` from `/opt/pai`, unmounts. Never reads or prints the plan. No medium (or no plan) is "nothing to install", exit 0. The engine's exit status is its own. |
 | `rootfs/etc/systemd/system/pai-selfcheck-crypt.service` | Self-check boots only (`pai.selfcheck=1`), before `pai-selfcheck.service`: gathers the facts the `root-encrypted` check needs. Runs as the self-check's account with only `CAP_DAC_READ_SEARCH`. |
 | `rootfs/usr/lib/pai/selfcheck-crypt-facts.py` | The program that unit runs; see `docs/development/BOOT_TESTING.md`, "Installed-system checks". |
-| `hooks/0400-enable-pai-installer.hook.chroot` | Enables both units. |
+| `rootfs/etc/systemd/system/pai-install-helper.socket` | The wizard's socket (`/run/pai-install-helper.sock`, mode 0600, owner `pai`): live sessions only (`ConditionKernelCommandLine=boot=live`), and not on an unattended install boot (`!pai.install=auto`), so an installed system has none. |
+| `rootfs/etc/systemd/system/pai-install-helper.service` | The helper (`python3 -s -m installer.helper --allow-user pai`), started by the first connection. Root with the **same sandbox as `pai-install-auto.service`** (the engine it starts inherits it; a test keeps the two equal), `LimitCORE=0`, no restart. See `docs/architecture/INSTALL_WIZARD_DESIGN.md`. |
+| `hooks/0400-enable-pai-installer.hook.chroot` | Enables both units and the helper's socket (never the helper service itself). |
 
-A normal boot and a plain self-check boot skip both units at once on their kernel-command-line condition; `pai-install-auto`
+A normal boot and a plain self-check boot skip the two conditioned units at once on their kernel-command-line condition; `pai-install-auto`
 deliberately has no `Conflicts=` and does not pull in `systemd-udev-settle` (either would act on every boot).
 
 ## What the unit assumes about the engine (check these when an install fails with "Read-only file system" or "Operation not permitted")

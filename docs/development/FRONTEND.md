@@ -111,17 +111,19 @@ frontend/
   public/                  favicon and the font licence, copied into dist/
   src/
     main.tsx               startup: create client, render
-    App.tsx                the shell: header, conversation, status bar
+    App.tsx                the shell: header, the main surface (the conversation, or the install wizard on an installable live session), status bar
     services/              the only place the UI performs I/O
-      api-client.ts        same-origin GET with timeout, typed errors; no credential
+      api-client.ts        same-origin GET and POST with timeout, typed errors (with the installer's reason and detail on a refusal); no credential
+      install.ts           the install wizard's calls and the runtime guards for their replies
       api-error.ts         ApiError and its kinds
       health.ts            the /health type and its runtime type guard
       guards.ts            isRecord, shared by the guards
-    hooks/                 useBackendHealth (polling with backoff), useBrowserOnline
+    hooks/                 useBackendHealth (polling with backoff), useBrowserOnline, useInstaller (is this an installable live session, and how far is it)
     components/            AppHeader, StatusBar, StateMark
     features/
       conversation/        EmptyState, Composer (disabled), ConversationView
       model/               what the UI says about the model ("No model loaded")
+      install/             the install wizard: disk, account, passphrase, review, progress, recovery key, restart
     styles/                tokens.css (design tokens), base.css
     test/                  Vitest setup and shared fakes
   tests/                   checks that read files or run the tooling: privacy contract, layering, proxy and token file, production bundle, package contract, colour contrast
@@ -144,10 +146,12 @@ Only this, nothing more:
 - Errors have the uniform shape `{"error":{"code":"...","message":"..."}}`. The UI uses the HTTP status to decide what a failure
   means and keeps `code` for diagnostics; a body that is not this shape does not change the outcome.
 - `401` (code `unauthorized`) means this window has no valid session.
+- The install routes of [API_DOCUMENTATION](API_DOCUMENTATION.md#install-endpoints), used only by the install wizard (below). `GET /v1/install/state`
+  answering `{"available": false}` (an installed system) or `401` ends the question: the page shows the conversation.
 
 The reply is checked at run time by the hand-written guard `isHealthResponse` (`services/health.ts`) because it comes from
 outside the page. A reply that fails the check is treated as a failure (`unreachable`, cause "unexpected reply"), never as
-"connected". Requests use `GET` only, with `credentials: 'same-origin'`, `cache: 'no-store'`, `referrerPolicy: 'no-referrer'`
+"connected". Requests are `GET` to read and `POST` (a JSON body or none) to act, each with `credentials: 'same-origin'`, `cache: 'no-store'`, `referrerPolicy: 'no-referrer'`
 and `redirect: 'error'`. A redirect is therefore an error, so `/health` must be served at exactly that path.
 
 ## Session contract
@@ -217,6 +221,30 @@ The contract for both sides is [KIOSK_SESSION_DESIGN](../architecture/KIOSK_SESS
 - **Kiosk launcher:** install the `pai_session` cookie before navigating to the plain endpoint URL, and install it again (a new
   session) whenever it restarts the browser or the backend has restarted. The UI does nothing to recover on its own: after a
   `401` it waits for the session to be restored.
+
+## The install wizard
+
+On a live session that can be installed, the backend answers `GET /v1/install/state` with `available: true` and the main surface is the wizard
+(`features/install/`), not the conversation. It renders **inside the same shell** (the header, the `.app-shell` and the status bar), because the boot
+self-check decides the kiosk is up by looking for exactly those. On an installed system, and when the page has no session, the question is answered
+once and the conversation stays.
+
+What is on screen follows the installer's own phase (`useInstaller`: read once, then every second while it runs, with backoff and "contact lost"
+shown while the backend does not answer), so a page reloaded half way lands where the installation is:
+
+| Phase | Shown |
+|---|---|
+| `idle` | Four steps: the disk (only disks the installer would accept can be chosen; the others say why), the account and computer name, the passphrase (typed twice, length limits from the installer), and a review where the destructive button needs the disk's own name typed. |
+| `running` | The steps the installer announced, in words, with a progress bar and "step N of M". |
+| `failed` | What went wrong (the installer's line), that the disk may be partly written, and the steps again from the top (the passphrase has to be typed again). |
+| `succeeded` | The recovery key on request, then (after the user says they have kept it) the restart. |
+
+Handling of secrets: the passphrase lives in the wizard's state from the moment it is typed until the installation has been started, is sent once and then
+cleared; it is never rendered as text, put in a URL or stored (web storage is forbidden to the whole page by the privacy test). The recovery key is held by
+a component that exists only while the installer says it is waiting to be confirmed, so React drops it when the installer says it is confirmed. The rules
+for names and passphrases are the installer's, not the page's: the page only shows the length limits it was given and the installer's own sentence when it
+refuses something. What the wizard cannot do: pick a disk the installer would refuse, start with a name typed for another disk, or restart before the key
+is confirmed (the installer enforces each; see [INSTALL_WIZARD_DESIGN](../architecture/INSTALL_WIZARD_DESIGN.md)).
 
 ## What the status bar means
 

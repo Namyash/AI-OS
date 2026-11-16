@@ -332,12 +332,21 @@ def test_the_names_the_check_compares_with_are_the_ones_the_facts_program_and_cr
     assert script_value("REQUIRED_LUKS_KDF") == "argon2id"  # the name in LUKS2 keyslot metadata ("kdf": {"type": ...})
 
 
-def test_the_installer_hook_enables_both_units_the_installer_component_ships() -> None:
+def test_the_installer_hook_enables_what_starts_on_its_own_and_not_the_service_a_socket_starts() -> None:
     commands = [
         line.strip()
         for line in INSTALLER_HOOK.read_text(encoding="utf-8").splitlines()
         if line.strip() and not line.strip().startswith("#")
     ]
     enabled = [word for command in commands if command.startswith("systemctl enable ") for word in command.split()[2:]]
-    shipped = sorted(path.name for path in (INSTALLER / "rootfs" / "etc" / "systemd" / "system").glob("*.service"))
+    unit_dir = INSTALLER / "rootfs" / "etc" / "systemd" / "system"
+    sockets = sorted(unit_dir.glob("*.socket"))
+    # A service with a socket of the same name is started by that socket, on the first connection: enabling the socket
+    # is what arms it, and enabling the service as well would start it at boot.
+    started_by_a_socket = {path.stem for path in sockets}
+    shipped = sorted(
+        [path.name for path in sockets]
+        + [path.name for path in unit_dir.glob("*.service") if path.stem not in started_by_a_socket]
+    )
+    assert shipped, "the component ships nothing to enable: the check would prove nothing"
     assert sorted(enabled) == shipped

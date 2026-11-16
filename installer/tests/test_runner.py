@@ -10,7 +10,14 @@ import pytest
 
 from installer.errors import CommandError, CommandTimeout
 from installer.log import REDACTED, register_secret
-from installer.runner import BASE_ENVIRONMENT, Commander, CommandResult, SubprocessRunner, build_environment
+from installer.runner import (
+    BASE_ENVIRONMENT,
+    Commander,
+    CommandResult,
+    SubprocessLauncher,
+    SubprocessRunner,
+    build_environment,
+)
 from installer.secret import Secret
 from installer.tests.fakes import FakeSystem
 
@@ -114,3 +121,60 @@ def test_a_missing_program_is_reported_as_exit_127() -> None:
 def test_a_command_that_exceeds_its_timeout_is_killed() -> None:
     with pytest.raises(CommandTimeout, match="timed out"):
         SubprocessRunner().run([sys.executable, "-c", "import time; time.sleep(30)"], timeout=0.5)
+
+
+# ------------------------------------------------------------------------------------------------------- the launcher
+def test_the_launcher_streams_lines_as_they_are_written_and_reports_the_exit_status(tmp_path) -> None:
+    code = "import sys; print('one'); print('two', flush=True); sys.exit(3)"
+    child = SubprocessLauncher().spawn([sys.executable, "-c", code], stdin=b"", cwd=str(tmp_path))
+    assert list(child.lines()) == ["one", "two"]
+    assert child.wait() == 3
+
+
+def test_the_launcher_gives_the_child_exactly_the_bytes_as_its_whole_standard_input(tmp_path) -> None:
+    code = "import sys; print(repr(sys.stdin.buffer.read()))"
+    child = SubprocessLauncher().spawn([sys.executable, "-c", code], stdin=b"pass phrase\n", cwd=str(tmp_path))
+    assert list(child.lines()) == [repr(b"pass phrase\n")]
+    assert child.wait() == 0
+
+
+def test_the_launcher_starts_the_child_in_the_given_directory(tmp_path) -> None:
+    code = "import os; print(os.getcwd())"
+    child = SubprocessLauncher().spawn([sys.executable, "-c", code], stdin=b"", cwd=str(tmp_path))
+    assert os.path.realpath(next(child.lines())) == os.path.realpath(tmp_path)
+    child.wait()
+
+
+def test_a_line_longer_than_the_limit_is_dropped_and_the_stream_goes_on(tmp_path) -> None:
+    code = "import sys; sys.stdout.write('x' * 200_000 + chr(10) + 'after' + chr(10))"
+    child = SubprocessLauncher().spawn([sys.executable, "-c", code], stdin=b"", cwd=str(tmp_path))
+    assert list(child.lines()) == ["after"]
+    child.wait()
+
+
+def test_a_program_that_cannot_start_raises_oserror(tmp_path) -> None:
+    with pytest.raises(OSError):
+        SubprocessLauncher().spawn(["definitely-not-installed-tool-xyz"], stdin=b"", cwd=str(tmp_path))
+
+
+@posix_only
+def test_the_launcher_gives_the_child_only_the_built_environment(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
+    monkeypatch.setenv("PAI_SECRET_FOR_TEST", SECRET)
+    child = SubprocessLauncher().spawn(["env"], stdin=b"", cwd=str(tmp_path))
+    output = "\n".join(child.lines())
+    child.wait()
+    assert SECRET not in output and f"PATH={BASE_ENVIRONMENT['PATH']}" in output
+
+
+def test_a_launched_program_can_be_stopped_and_reports_that_it_was_stopped(tmp_path) -> None:
+    child = SubprocessLauncher().spawn(
+        [sys.executable, "-c", "import time; time.sleep(60)"], stdin=b"", cwd=str(tmp_path)
+    )
+    child.terminate()
+    assert child.wait() != 0
+
+
+def test_stopping_a_program_that_has_already_exited_is_harmless(tmp_path) -> None:
+    child = SubprocessLauncher().spawn([sys.executable, "-c", "pass"], stdin=b"", cwd=str(tmp_path))
+    assert child.wait() == 0
+    child.terminate()

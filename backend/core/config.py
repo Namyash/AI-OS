@@ -6,7 +6,8 @@ This module is the only place defaults live. Every field ``name`` is read from `
 ``pai-backend.service``; a test in ``tests/security/test_systemd_units.py`` keeps them in step. ``endpoint_file``
 lives in the same runtime directory as the token, and ``static_dir`` (the built UI) under the unit's
 ``WorkingDirectory=``, which the unit can read through ``ProtectSystem=strict``; ``backend/tests/core/test_config.py``
-keeps those in step too.
+keeps those in step too. ``install_socket`` is where ``pai-install-helper.socket`` listens; a test keeps it in step with
+that unit.
 
 Defaults are validated like explicit values. On a host where a default is not an absolute path (a Windows
 development machine: ``/var/lib/pai`` is rooted but has no drive), leaving the variable unset is an error naming
@@ -34,6 +35,9 @@ DEFAULT_TOKEN_FILE = Path("/run/pai/token")
 DEFAULT_ENDPOINT_FILE = Path("/run/pai/endpoint")
 # The built UI (frontend/dist), installed read-only by the image; served behind the same guard as the API.
 DEFAULT_STATIC_DIR = Path("/opt/pai/frontend")
+# The socket of the install helper (installer/helper, started by pai-install-helper.socket on a live session only). The
+# file existing is what tells the backend this is an installable live session; the unit's ListenStream= must equal it.
+DEFAULT_INSTALL_SOCKET = Path("/run/pai-install-helper.sock")
 # A browser session's absolute lifetime, in seconds, and the range an operator may set it to.
 DEFAULT_SESSION_TTL = 12 * 60 * 60
 MIN_SESSION_TTL = 60
@@ -86,6 +90,7 @@ class Settings(BaseModel):
     # Declared after data_dir and token_file: the validators below compare against them.
     endpoint_file: Path = DEFAULT_ENDPOINT_FILE
     static_dir: Path = DEFAULT_STATIC_DIR
+    install_socket: Path = DEFAULT_INSTALL_SOCKET
     session_ttl: int = Field(default=DEFAULT_SESSION_TTL, ge=MIN_SESSION_TTL, le=MAX_SESSION_TTL)
     log_level: LogLevel = "info"
 
@@ -105,7 +110,7 @@ class Settings(BaseModel):
             raise ValueError(f"must be a literal loopback IP address (127.0.0.0/8 or ::1), got {value!r}")
         return value
 
-    @field_validator("data_dir", "token_file", "endpoint_file", "static_dir")
+    @field_validator("data_dir", "token_file", "endpoint_file", "static_dir", "install_socket")
     @classmethod
     def _require_absolute(cls, value: Path) -> Path:
         if not value.is_absolute():

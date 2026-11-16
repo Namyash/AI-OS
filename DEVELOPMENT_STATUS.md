@@ -1,10 +1,10 @@
 # Development Status
 
-Last updated: 2026-11-12. Read this first when resuming. Two commits exist on `main`: `Initial commit of Private AI OS` (not made by the assistant) and `Phase 1: kiosk session handoff and encrypted LUKS2 installer (M1.2-M1.5)`, which holds the work described below. The initial commit is on `origin/main`; the Phase 1 commit was local only when this was written (check `git status -sb` for the current state).
+Last updated: 2026-11-15. Read this first when resuming. Two commits exist on `main`: `Initial commit of Private AI OS` (not made by the assistant) and `Phase 1: kiosk session handoff and encrypted LUKS2 installer (M1.2-M1.5)`, which holds the work described below. The initial commit is on `origin/main`; the Phase 1 commit was local only when this was written (check `git status -sb` for the current state).
 
 ## Where we are
 
-Phase 0 is complete. Phase 1 (bootable Linux foundation) is **in progress: M1.1 to M1.5 are done and verified under QEMU; the installer wizard in the kiosk and M1.6 are not done.** Phase 2 (local AI) has not started and must not until Phase 1's acceptance criteria are met.
+Phase 0 is complete. Phase 1 (bootable Linux foundation) is **in progress: M1.1 to M1.5 are done and verified under QEMU; the install wizard (M1.5b) is done and was driven end to end through the real kiosk under QEMU; M1.6 is not done.** Phase 2 (local AI) has not started and must not until Phase 1's acceptance criteria are met.
 
 | Milestone | State | Evidence |
 |---|---|---|
@@ -14,9 +14,36 @@ Phase 0 is complete. Phase 1 (bootable Linux foundation) is **in progress: M1.1 
 | M1.3 backend service + hardened systemd unit | Done | Unit tests on Python 3.12 and Debian 3.13; verified on the booted image |
 | M1.4a frontend shell | Done | 249 tests, typecheck, lint, build, `npm audit` 0 |
 | M1.4b kiosk, UI served by the backend, session handoff, live-login lock | Done in QEMU | Self-check 16/16 on the live ISO |
-| **M1.5 installer engine, encrypted install, boot, unlock** | **Done in QEMU (engine and test flow); the wizard UI is not built** | Full install, BIOS boot, UEFI boot, wrong-passphrase test: see below |
-| M1.5b wizard in the kiosk that drives the installer | **Not started** | |
+| **M1.5 installer engine, encrypted install, boot, unlock** | **Done in QEMU (engine and test flow)** | Full install, BIOS boot, UEFI boot, wrong-passphrase test: see below |
+| **M1.5b install wizard in the kiosk** | **Done in QEMU: driven by keystrokes through the real kiosk** | Helper, backend routes, UI, units and the wizard run: see below |
 | M1.6 VMware / VirtualBox runs | **Not started; needs a human with those hypervisors** | |
+
+## M1.5b: the install wizard (2026-11-14)
+
+Design and decisions: `docs/architecture/INSTALL_WIZARD_DESIGN.md`. The browser cannot run the installer, and the backend must not gain its privileges, so a
+narrow root **helper** (`installer.helper`, socket-activated by `pai-install-helper.socket`, live sessions only, never on an unattended install boot) answers six
+closed operations from the backend and runs the unchanged engine as a child process with the passphrase on its standard input. The backend relays them as
+`/v1/install/*`; the wizard (disk, account, passphrase, typed disk name, progress, recovery key, restart) renders inside the existing shell.
+
+What was verified:
+- Unit and contract tests: the helper (job, protocol, disks, socket server, command line, the streaming launcher), the backend routes, the units, the page.
+  Windows dev host (`.venv`): **2499 passed, 101 skipped, 1 failed and 17 errors (all 18 are in `tests/end_to_end/test_installer_component.py`, which runs Linux scripts under Git Bash and passes on Debian)**. Debian 13, non-root (Python 3.13, distro packages): **2613 passed, 5 skipped, 0 failed**. Frontend: **324 tests**, typecheck, lint, build, `npm audit` 0.
+- **The real units under real systemd 257** in a privileged container: the socket is `srw------- pai pai` and the service stays inactive until the first
+  connection; the backend's account gets answers; the kiosk account (same group) and an unrelated account get *permission denied*; the service runs as root with the
+  whole sandbox accepted; a real `start` ran the **real engine child under the helper's sandbox** with the passphrase on stdin (it stopped cleanly at `find-source`:
+  a container is not a live system, so no destructive step ran), the plan file was 0600 root with no secret, the journal held no passphrase, and a retry after the failure worked.
+- **The wizard itself, on a booted ISO** (`tests/end_to_end/test_wizard_iso.py`, **3 passed in 18 min 36 s** on a fresh install, 2026-11-15). The live ISO boots under QEMU with its kiosk and a blank 20 GiB disk, and the test does what a person does: QEMU's monitor `sendkey` gives the guest real key presses and `screendump` plus `tesseract` read its display, so each step waits for the text its page should show (no guessed delays). It chooses the disk, names the account, types the passphrase twice and the disk's name, waits through the installation (the progress page counts the engine's 24 steps), shows the recovery key, confirms it and presses "Restart now". The guest's console shows the helper's log lines in order (`operation disks done`, `installation started on vda`, `installation succeeded`, `operation recovery-key done`, `operation acknowledge done`, `operation reboot done`), and the installed disk then boots, **asks for the passphrase on the screen** (the wizard adds no serial console to the kernel line, as a real install has none), opens with the passphrase typed in the wizard and shows the assistant page, not the installer. A screenshot of each page is kept (not the recovery key page nor the unlock prompt). Not part of this run: the 18 serial self-checks of the installed system (they need `pai.selfcheck=1` on its kernel line, which only the plan-file install adds; that test, 4 passed on the same engine, covers them).
+- **Found and fixed by that run:** a virtio disk was labelled with its PCI vendor id (`0x1af4`); a disk with no model name was shown as "vda" twice on the list and as "vdavda" on the review page; the stage heading "Installed" also matched the recovery key page, which took a picture of it (now unique text, a test that no stage heading matches another page, and the stale pictures were deleted); the driver treated QEMU closing its monitor on `quit` as an error.
+- **The rebuilt ISO** (14 minutes, 2026-11-14) contains the helper package, both units and the enable link under `sockets.target.wants` (the service itself is not enabled). Booted under QEMU on an idle host:
+  the live self-check is **16/16**, including `kiosk-ready` with the wizard page in place (the readiness probe still finds the shell and the status bar), and the console shows `pai-install-helper.socket` listening (`test_boot_iso.py`, 2 passed in 3 minutes);
+  the full install test is **4 passed in 23 minutes**: the real engine's first event is `plan` with its 24 steps, the result is `ok: true`, the installed disk boots through BIOS and UEFI to **18/18** (`root-encrypted`: LUKS2, 2 keyslots, every one argon2id; `no-live-remnants`), and three wrong passphrases do not boot. That run installs through the plan medium, not the wizard, but it confirms the engine change and the image changes did not disturb the install path.
+- The wizard flow end to end through the real backend routes in front of the real helper dispatcher, on the installer tests' fake machine (`tests/security/test_install_wizard.py`).
+- 16 deliberate breakages of guards (size check, typed-name check, key-file cleanup, restart before key confirmation, second start after success, a result with a failing exit status, unauthorised callers, extra fields, secret release, detail cleaning, `GET` for the key, the typed-name gate, disk refusals, the repeat-passphrase check, the passphrase kept after start) were each caught by a test. A 17th, keeping the recovery key in page memory after confirmation, was *not* catchable (it is invisible in the page), so the key now lives in a component that React unmounts when the installer says it is confirmed.
+
+What was **not** verified: the wizard on a real display (the run read the emulated one); anything on VMware, VirtualBox or real hardware; the installed system's 18 serial self-checks after a *wizard* install (the plan-file install covers them). Known gaps added: a compromised kiosk process on a live session could start an installation on an attached disk (R18);
+the passphrase and recovery key pass through loopback HTTP and process memory (never stored).
+
+Found and fixed on the way: a test of the live-user lock wrote its fake tools without the executable bit, so on Linux it ran the real `usermod` and failed (it passed only under Git Bash on Windows).
 
 ## M1.5: what was proven (real logs, final ISO, idle host)
 
@@ -56,17 +83,26 @@ Real bugs found only by the real install and fixed at the root (each has a regre
 - Installed-system self-check adds `root-encrypted` and `no-live-remnants` (18 checks); live boots keep 16. The harness is strict in both modes.
 - Console logins on other virtual terminals are disabled (`NAutoVTs=0`).
 
+## Architecture decisions made in M1.5b
+
+- **A root helper behind a Unix socket, not privileges for the backend**: systemd owns the socket (mode 0600, owner `pai`); the helper also checks the caller's uid (`SO_PEERCRED`); it exists only with `boot=live` and not with `pai.install=auto`; it runs the engine as a child so the engine stays as it was verified, and it validates with the engine's own plan and target rules (one place for each rule).
+- The engine announces its steps in a first `plan` event, so the wizard shows "step N of M" without a copy of the list.
+- The recovery key is readable until the user confirms it, then deleted; the page holds it in a component that React drops when the installer says it is confirmed.
+- One successful install per boot; a failed one can be retried (the passphrase is typed again).
+
 ## Known issues and deferred findings
 
-See the "Known gaps" table in `docs/security/SECURITY.md`. New with M1.5: `/boot` unencrypted; plan-file passphrase for unattended use; a failed install leaves the disk partly formatted; the installer is untested on real hardware and hypervisors. Older ones remain (launcher and Chromium share one account; no `meta skuid` rule for `pai-ui`; port squatting only narrowed; kiosk untested on a real display).
+See the "Known gaps" table in `docs/security/SECURITY.md`. New with M1.5b: install routes are open to anything holding a session or the token on a live session (R18); the passphrase and key cross loopback HTTP. New with M1.5: `/boot` unencrypted; plan-file passphrase for unattended use; a failed install leaves the disk partly formatted; the installer is untested on real hardware and hypervisors. Older ones remain (launcher and Chromium share one account; no `meta skuid` rule for `pai-ui`; port squatting only narrowed; kiosk untested on a real display).
 
 ## Process notes
 
 - The account's 5-hour and weekly usage limits stopped large agent runs several times. Prefer few focused agents; run builds and boots directly; resume stopped agents from their saved state; finish small remaining work directly.
 - Real runs found what unit tests could not (four bugs in the install flow). Reproducing a failure in a container with the real unit under real systemd took minutes where a rebuild cycle takes 25.
 - Do not run heavy tests while a boot test runs: software emulation slows about tenfold on a loaded host. Transient network and Docker-disk errors can fail a build; retry once before debugging.
+- Backend and end-to-end tests need the project's `.venv` interpreter on Windows (`.venv/Scripts/python.exe -m pytest`; the system Python has no FastAPI); the installer and frontend-free suites run with any Python. The non-root Debian 13 run is: `debian:trixie-slim`, `python3 python3-pytest python3-fastapi python3-uvicorn python3-pydantic python3-httpx python3-yaml nodejs npm rsync`, the tree copied in without `.venv`, `node_modules`, `dist` and `.git`, then `python3 -B -m pytest backend/tests kiosk/tests installer/tests tests` as an unprivileged user (about 3.5 minutes).
+- Python's `Path.write_text` on Windows writes CRLF; the repository is LF (`.gitattributes`) and Biome fails the Markdown it formats. Write with `write_bytes` or convert after (a file that was LF must stay LF).
 - On Windows the `bash` on PATH may be the WSL launcher with no distribution; tests look for Git Bash. A few tests that compare Linux paths fail on Windows only (Git Bash maps `/tmp`) and pass on Debian: judge those scripts on Debian.
 
 ## Next recommended milestone
 
-M1.5b: a wizard in the kiosk (disk choice, passphrase, recovery key shown once) driving the installer through an authenticated backend endpoint and a narrow privileged helper (the engine must not run inside the backend's sandbox), then first-boot account and model choice. Then M1.6: ask the user to run the ISO and the install in VMware and VirtualBox and record the integration lockdown checklist. Consider committing the work first.
+First-boot account and model choice (Phase 2 prerequisites: how the account created by the engine, with a locked password, signs in), then M1.6: ask the user to run the ISO and the wizard install in VMware and VirtualBox and record the integration lockdown checklist. Consider committing the work first.

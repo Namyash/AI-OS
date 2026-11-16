@@ -14,6 +14,7 @@ from backend.core.config import (
     DEFAULT_DATA_DIR,
     DEFAULT_ENDPOINT_FILE,
     DEFAULT_HOST,
+    DEFAULT_INSTALL_SOCKET,
     DEFAULT_PORT,
     DEFAULT_SESSION_TTL,
     DEFAULT_STATIC_DIR,
@@ -40,6 +41,7 @@ def _environment(tmp_path: Path, **extra: str) -> dict[str, str]:
         "PAI_TOKEN_FILE": str(tmp_path / "run" / "token"),
         "PAI_ENDPOINT_FILE": str(tmp_path / "run" / "endpoint"),
         "PAI_STATIC_DIR": str(tmp_path / "ui"),
+        "PAI_INSTALL_SOCKET": str(tmp_path / "run" / "install.sock"),
         **extra,
     }
 
@@ -52,6 +54,7 @@ def test_defaults_come_from_one_place() -> None:
     assert fields["token_file"].default == DEFAULT_TOKEN_FILE
     assert fields["endpoint_file"].default == DEFAULT_ENDPOINT_FILE == Path("/run/pai/endpoint")
     assert fields["static_dir"].default == DEFAULT_STATIC_DIR == Path("/opt/pai/frontend")
+    assert fields["install_socket"].default == DEFAULT_INSTALL_SOCKET == Path("/run/pai-install-helper.sock")
     assert fields["session_ttl"].default == DEFAULT_SESSION_TTL == 12 * 60 * 60
     assert fields["log_level"].default == "info"
 
@@ -63,6 +66,7 @@ def test_unset_variables_give_the_linux_deployment_defaults() -> None:
     assert (settings.host, settings.port) == (DEFAULT_HOST, DEFAULT_PORT)
     assert (settings.data_dir, settings.token_file) == (DEFAULT_DATA_DIR, DEFAULT_TOKEN_FILE)
     assert (settings.endpoint_file, settings.static_dir) == (DEFAULT_ENDPOINT_FILE, DEFAULT_STATIC_DIR)
+    assert settings.install_socket == DEFAULT_INSTALL_SOCKET
     assert settings.session_ttl == DEFAULT_SESSION_TTL
     assert settings.log_level == "info"
 
@@ -73,7 +77,7 @@ def test_linux_default_paths_are_refused_not_resolved_under_the_drive_root() -> 
     # whichever drive is current.
     with pytest.raises(ConfigError) as caught:
         load_settings({})
-    for variable in ("PAI_DATA_DIR", "PAI_TOKEN_FILE", "PAI_ENDPOINT_FILE", "PAI_STATIC_DIR"):
+    for variable in ("PAI_DATA_DIR", "PAI_TOKEN_FILE", "PAI_ENDPOINT_FILE", "PAI_STATIC_DIR", "PAI_INSTALL_SOCKET"):
         assert variable in str(caught.value)
 
 
@@ -103,6 +107,7 @@ def test_every_field_is_read_from_its_environment_variable(tmp_path: Path) -> No
             "PAI_TOKEN_FILE": str(tmp_path / "run" / "token"),
             "PAI_ENDPOINT_FILE": str(tmp_path / "run" / "where"),
             "PAI_STATIC_DIR": str(tmp_path / "www"),
+            "PAI_INSTALL_SOCKET": str(tmp_path / "run" / "installer"),
             "PAI_SESSION_TTL": "7200",
             "PAI_LOG_LEVEL": "DEBUG",
         }
@@ -113,6 +118,7 @@ def test_every_field_is_read_from_its_environment_variable(tmp_path: Path) -> No
     assert settings.token_file == tmp_path / "run" / "token"
     assert settings.endpoint_file == tmp_path / "run" / "where"
     assert settings.static_dir == tmp_path / "www"
+    assert settings.install_socket == tmp_path / "run" / "installer"
     assert settings.session_ttl == 7200
     assert settings.log_level == "debug"
 
@@ -161,7 +167,9 @@ def test_invalid_ports_are_rejected(port: str) -> None:
         load_settings({"PAI_PORT": port})
 
 
-@pytest.mark.parametrize("variable", ["PAI_DATA_DIR", "PAI_TOKEN_FILE", "PAI_ENDPOINT_FILE", "PAI_STATIC_DIR"])
+@pytest.mark.parametrize(
+    "variable", ["PAI_DATA_DIR", "PAI_TOKEN_FILE", "PAI_ENDPOINT_FILE", "PAI_STATIC_DIR", "PAI_INSTALL_SOCKET"]
+)
 @pytest.mark.parametrize("value", ["relative/path", "", "."])
 def test_relative_paths_are_rejected(tmp_path: Path, variable: str, value: str) -> None:
     with pytest.raises(ConfigError, match=f"{variable}: must be an absolute path"):

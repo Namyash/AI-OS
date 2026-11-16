@@ -54,7 +54,8 @@ def test_a_full_success_exits_zero_with_only_json_lines_on_stdout(tmp_path: Path
     outcome = invoke(tmp_path, plan_document())
     assert outcome.code == EXIT_OK
     assert outcome.events[-1] == {"event": "result", "ok": True, "error": ""}
-    assert all(event["event"] in {"step", "result"} for event in outcome.events)
+    assert all(event["event"] in {"plan", "step", "result"} for event in outcome.events)
+    assert outcome.events[0]["event"] == "plan", "the plan comes first, before any step starts"
     assert "run: wipefs" in outcome.err, "the log goes to stderr, not stdout"
     assert all(secret not in outcome.out + outcome.err for secret in SECRETS)
 

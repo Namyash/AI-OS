@@ -36,3 +36,16 @@ body {
  * prefers-reduced-motion. There are no transitions and no smooth scrolling. A new animation must add its own
  * reduced-motion rule next to it.
  */
+
+/* Text for screen readers only: still read, never seen. */
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: 0;
+}

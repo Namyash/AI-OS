@@ -61,6 +61,11 @@ test, so a frontend change that breaks them fails a test:
 | `SHELL_SELECTOR` | `#root .app-shell` | `index.html` (`#root`), `App.tsx` (`className="app-shell"`) |
 | `STATUS_SELECTOR` | `.app-shell section[aria-label="System status"] [role="status"]` | `StatusBar.tsx`: the first live status line, the backend's |
 
+On a live session that can be installed, the app shell holds the install wizard instead of the conversation
+(`docs/development/FRONTEND.md`, "The install wizard"). The contract above is unchanged because the wizard renders **inside**
+`.app-shell`, under the same header and above the same status bar; the booted live image reports `kiosk-ready` with it in place
+(16/16, 2026-11-14).
+
 **Gap, reported and not fixed here (no edit under `frontend/**`):** the frontend has no dedicated machine-readable marker, so
 these selectors lean on a CSS class and an accessibility label. A stable pair of attributes would be better, for example
 `data-pai-shell="ready"` on the shell and `data-pai-backend="connected|connecting|unreachable|unauthorized"` on the backend

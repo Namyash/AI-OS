@@ -34,6 +34,7 @@ def _environment(tmp_path: Path, **extra: str) -> dict[str, str]:
         "PAI_TOKEN_FILE": str(tmp_path / "runtime" / "token"),
         "PAI_ENDPOINT_FILE": str(tmp_path / "runtime" / "endpoint"),
         "PAI_STATIC_DIR": str(tmp_path / "ui"),
+        "PAI_INSTALL_SOCKET": str(tmp_path / "runtime" / "install.sock"),
         **extra,
     }
 

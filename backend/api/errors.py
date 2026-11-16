@@ -1,7 +1,9 @@
 """Turns every failure into the one JSON error shape: ``{"error": {"code": ..., "message": ...}}``.
 
 Handlers never read the exception they receive beyond its type (and, for HTTP errors, status and headers),
-so exception text, paths and secrets cannot leak into a response body. A validation failure is also logged,
+so exception text, paths and secrets cannot leak into a response body. The one exception is an ``AppError``'s own
+``reason`` and ``detail``, which only ``InstallRefused`` sets, from the install helper's closed vocabulary, cleaned
+and bounded in its constructor. A validation failure is also logged,
 by its fixed error-type codes only (``int_parsing``, ``missing``, ...): never the input and never a field name,
 which a client can choose.
 """
@@ -26,7 +28,8 @@ _UNMAPPED_HTTP_MESSAGE = "Request failed"
 
 
 def error_response(error: AppError) -> JSONResponse:
-    return JSONResponse(error_body(error.code, error.message), status_code=error.status, headers=dict(error.headers))
+    body = error_body(error.code, error.message, reason=error.reason, detail=error.detail)
+    return JSONResponse(body, status_code=error.status, headers=dict(error.headers))
 
 
 async def _handle_app_error(_request: Request, exc: Exception) -> JSONResponse:

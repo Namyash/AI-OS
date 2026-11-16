@@ -88,7 +88,9 @@ class Engine:
         """Run every step. Returns True only if all finished; emits the final result event either way."""
         current = "start"
         try:
-            for step in self.steps():
+            steps = self.steps()
+            self._events.plan([step.name for step in steps])
+            for step in steps:
                 current = step.name
                 self._run_step(step)
         except BaseException as exc:  # the boundary: every failure, even an interrupt, must roll back and report

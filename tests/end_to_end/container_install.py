@@ -179,7 +179,7 @@ def install_command(
 
 
 def disk_boot_command(
-    *, memory_mib: int, cpus: int, firmware: Firmware | None, variables: Path | None = None
+    *, memory_mib: int, cpus: int, firmware: Firmware | None, variables: Path | None = None, monitor: str = "none"
 ) -> list[str]:
     """QEMU for booting the installed disk on its own: BIOS (SeaBIOS) when `firmware` is None, else UEFI from
     pflash with
@@ -193,7 +193,7 @@ def disk_boot_command(
             "-drive", f"if=pflash,format=raw,unit=1,file={variables.as_posix()}",
         ]  # fmt: skip
     return [
-        *machine_options(memory_mib, cpus),
+        *machine_options(memory_mib, cpus, monitor),
         "-boot", "order=c",
         *target_drive_options(TARGET_IMAGE),
         *firmware_options,

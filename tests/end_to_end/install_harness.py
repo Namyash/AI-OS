@@ -20,8 +20,11 @@ environment, and scrubbed from everything that is shown or saved.
 
 from __future__ import annotations
 
+import io
+import json
 import os
 import sys
+import tarfile
 import tempfile
 import uuid
 from collections.abc import Callable, Mapping
@@ -51,7 +54,9 @@ from tests.end_to_end.install_console import (
     UnlockFailedWatcher,
     install_problems,
     installed_boot_problems,
+    installed_by_screen_problems,
     parse_install_events,
+    wizard_problems,
     wrong_passphrase_problems,
 )
 from tests.end_to_end.install_plan import (
@@ -73,12 +78,17 @@ ENV_UEFI = "PAI_INSTALL_UEFI"
 ENV_ECHO = "PAI_INSTALL_ECHO"
 ENV_KDF_MEMORY = "PAI_INSTALL_KDF_MEMORY_KIB"
 ENV_KDF_ITER_TIME = "PAI_INSTALL_KDF_ITER_MS"
+ENV_WIZARD_TIMEOUT = "PAI_WIZARD_TIMEOUT"
+ENV_KEEP_VOLUME = "PAI_INSTALL_KEEP_VOLUME"
 
 # Software emulation is slow, and the install copies a whole root filesystem through an encrypted volume: defaults that
 # leave room for a loaded machine (the boot test's own timeout is 1800 s for a boot alone).
 DEFAULT_INSTALL_TIMEOUT_S = 5400
 DEFAULT_BOOT_TIMEOUT_S = 2400  # GRUB, the kernel, the unlock, then the whole self-check with the kiosk
 DEFAULT_NEGATIVE_TIMEOUT_S = 1500
+DEFAULT_WIZARD_TIMEOUT_S = (
+    9000  # the kiosk runs while the install copies a root filesystem: slower than the plan install
+)
 DEFAULT_SETTLE_S = 180  # how long the guest may stay silent after the last wrong passphrase before the run is over
 DEFAULT_DISK_GIB = (
     20  # the engine refuses a target below 16 GiB; the file is sparse, only what the guest writes is used
@@ -91,8 +101,11 @@ UEFI_MODES = ("auto", "on", "off")
 
 CONTAINER_PREFIX = "pai-instharness"
 IN_CONTAINER_SCRIPT = f"{IN_CONTAINER_HARNESS}/container_install.py"
+IN_CONTAINER_WIZARD_SCRIPT = f"{IN_CONTAINER_HARNESS}/container_wizard.py"
+WIZARD_USERNAME = "owner"  # the account name the wizard run types; the installed system is checked, not logged into
 IN_CONTAINER_DISKS = "/disks"
 LOG_DIR = Path(tempfile.gettempdir())
+SCREENSHOT_DIR = LOG_DIR / "pai-e2e-wizard-shots"
 
 
 @dataclass(frozen=True)
@@ -101,6 +114,7 @@ class InstallConfig:
     install_timeout_s: float = DEFAULT_INSTALL_TIMEOUT_S
     boot_timeout_s: float = DEFAULT_BOOT_TIMEOUT_S
     negative_timeout_s: float = DEFAULT_NEGATIVE_TIMEOUT_S
+    wizard_timeout_s: float = DEFAULT_WIZARD_TIMEOUT_S
     settle_s: float = DEFAULT_SETTLE_S
     disk_gib: int = DEFAULT_DISK_GIB
     uefi: str = "auto"  # auto: when the image has firmware; on: and its absence is an error; off: BIOS only
@@ -119,6 +133,7 @@ class InstallConfig:
             install_timeout_s=number(env, ENV_INSTALL_TIMEOUT, DEFAULT_INSTALL_TIMEOUT_S),
             boot_timeout_s=number(env, ENV_BOOT_TIMEOUT, DEFAULT_BOOT_TIMEOUT_S),
             negative_timeout_s=number(env, ENV_NEGATIVE_TIMEOUT, DEFAULT_NEGATIVE_TIMEOUT_S),
+            wizard_timeout_s=number(env, ENV_WIZARD_TIMEOUT, DEFAULT_WIZARD_TIMEOUT_S),
             settle_s=number(env, ENV_SETTLE, DEFAULT_SETTLE_S),
             disk_gib=int(number(env, ENV_DISK_GIB, DEFAULT_DISK_GIB, whole=True)),
             uefi=uefi,
@@ -140,7 +155,14 @@ def volume_mount_option(volume: str) -> list[str]:
 
 
 def step_command(
-    name: str, tag: str, volume: str, step_args: list[str], *, iso: Path | None = None, interactive: bool = False
+    name: str,
+    tag: str,
+    volume: str,
+    step_args: list[str],
+    *,
+    iso: Path | None = None,
+    interactive: bool = False,
+    script: str = IN_CONTAINER_SCRIPT,
 ) -> list[str]:
     """`docker run` for one step: the hardened container of the boot test, the harness mounted read-only, the
     shared volume
@@ -152,7 +174,7 @@ def step_command(
         *(bind_mount_option(iso, IN_CONTAINER_ISO) if iso is not None else []),
         tag,
         "python3",
-        IN_CONTAINER_SCRIPT,
+        script,
         *step_args,
     ]
 
@@ -165,6 +187,10 @@ def install_step_args(config: BootConfig) -> list[str]:
     # One argument in the --name=value form, so that a value starting with "-" is not read as an option.
     extra = [f"--extra-kernel-args={config.extra_kernel_args}"] if config.extra_kernel_args else []
     return ["install", IN_CONTAINER_ISO, *machine_args(config), *extra]
+
+
+def wizard_step_args(config: BootConfig, install_timeout_s: float) -> list[str]:
+    return ["run", IN_CONTAINER_ISO, *machine_args(config), f"--install-timeout={install_timeout_s:.0f}"]
 
 
 def boot_disk_step_args(config: BootConfig, firmware: str) -> list[str]:
@@ -218,12 +244,12 @@ class InstallSession:
     """One install test run: owns the Docker volume the steps share and removes it (with the target disk and the plan
     medium, which holds the passphrase) when it is closed. Use as a context manager."""
 
-    def __init__(self, tag: str, config: InstallConfig) -> None:
+    def __init__(self, tag: str, config: InstallConfig, passphrase: Secret | None = None) -> None:
         self.tag = tag
         self.config = config
         self.run_id = new_run_id()
         self.volume = f"{CONTAINER_PREFIX}-vol-{self.run_id}"
-        self.passphrase: Secret = generate_passphrase()
+        self.passphrase: Secret = passphrase or generate_passphrase()
         self.scrubber = Scrubber([self.passphrase])
         self._volume_created = False
         self._steps = 0
@@ -244,6 +270,14 @@ class InstallSession:
         """Remove the volume. A failure is reported on stderr and never raised: it must not hide the test's own
         result."""
         if not self._volume_created:
+            return
+        if os.environ.get(ENV_KEEP_VOLUME, "").strip().lower() in {"1", "true", "yes", "on"}:
+            print(
+                f"warning: {ENV_KEEP_VOLUME} is set, so the Docker volume {self.volume} was kept. It holds the "
+                "test's disk, its passphrase and screenshots: `docker volume rm` it when done",
+                file=sys.stderr,
+            )
+            self._volume_created = False
             return
         done = boot_harness._docker("volume", "rm", "--force", self.volume, timeout=VOLUME_REMOVE_TIMEOUT_S)
         if done.returncode != 0:
@@ -294,6 +328,120 @@ class InstallSession:
         if done.returncode != 0:
             text = self.scrubber.scrub((done.stdout + done.stderr).decode("utf-8", errors="replace"))
             raise BootEnvironmentError(f"building the plan medium failed (status {done.returncode}): {text[-800:]}")
+
+    def prepare_wizard(self) -> None:
+        """Write what the wizard run will type (account name and this session's passphrase, on stdin: never argv) and
+        create the blank target disk. There is no plan medium: the guest is installed through its own interface."""
+        name = self._name("wizard-prepare")
+        settings = json.dumps({"username": WIZARD_USERNAME, "passphrase": self.passphrase.reveal()}).encode("utf-8")
+        command = step_command(
+            name,
+            self.tag,
+            self.volume,
+            ["prepare", "--disk-gib", str(self.config.disk_gib)],
+            interactive=True,
+            script=IN_CONTAINER_WIZARD_SCRIPT,
+        )
+        try:
+            done = boot_harness._docker(*command[1:], input_bytes=settings, timeout=MEDIA_STEP_TIMEOUT_S)
+        except boot_harness.subprocess.TimeoutExpired:
+            boot_harness.kill_container(name)
+            raise BootEnvironmentError(
+                f"preparing the wizard run did not finish within {MEDIA_STEP_TIMEOUT_S} s"
+            ) from None
+        if done.returncode != 0:
+            text = self.scrubber.scrub((done.stdout + done.stderr).decode("utf-8", errors="replace"))
+            raise BootEnvironmentError(f"preparing the wizard run failed (status {done.returncode}): {text[-800:]}")
+
+    def drive_wizard(self, iso: Path) -> StepResult:
+        """Boot `iso` with its kiosk and the blank disk, and install through the wizard by typing on the guest's
+        keyboard and reading its screen; ends when the guest restarts after the last page, or at the timeout."""
+        name = self._name("wizard")
+        hits_before = self.scrubber.hits
+        outcome = stream_container(
+            step_command(
+                name,
+                self.tag,
+                self.volume,
+                wizard_step_args(self.config.boot, self.config.wizard_timeout_s),
+                iso=iso,
+                script=IN_CONTAINER_WIZARD_SCRIPT,
+            ),
+            name,
+            self.config.wizard_timeout_s + 600,
+            echo=_echo_for(self.config),
+            scrub=self.scrubber.scrub,
+        )
+        require_a_real_run(outcome, "wizard")
+        problems = wizard_problems(
+            outcome.output,
+            timed_out=outcome.timed_out,
+            exited_by_itself=outcome.ended_by_itself and outcome.returncode == 0,
+            echoed_secret=self.scrubber.hits > hits_before,
+        )
+        return StepResult(outcome, problems, save_log("wizard", outcome.output))
+
+    def boot_installed_by_screen(self) -> StepResult:
+        """Boot the installed disk through its own GRUB, type the passphrase at the unlock prompt on its screen and wait
+        for the assistant's page. The installed kernel line has no serial console (the wizard adds none), so the screen
+        is where the prompt and the result are."""
+        name = self._name("boot-screen")
+        hits_before = self.scrubber.hits
+        outcome = stream_container(
+            step_command(
+                name,
+                self.tag,
+                self.volume,
+                [
+                    "boot-installed",
+                    *machine_args(self.config.boot),
+                    f"--boot-timeout={self.config.boot_timeout_s:.0f}",
+                ],
+                script=IN_CONTAINER_WIZARD_SCRIPT,
+            ),
+            name,
+            self.config.boot_timeout_s * 2 + 600,
+            echo=_echo_for(self.config),
+            scrub=self.scrubber.scrub,
+        )
+        require_a_real_run(outcome, "installed boot by screen")
+        problems = installed_by_screen_problems(
+            outcome.output,
+            timed_out=outcome.timed_out,
+            exited_by_itself=outcome.ended_by_itself and outcome.returncode == 0,
+            echoed_secret=self.scrubber.hits > hits_before,
+        )
+        return StepResult(outcome, problems, save_log("installed-boot-screen", outcome.output))
+
+    def keep_screenshots(self) -> list[Path]:
+        """Copy the screenshots the wizard run took (PNG, one per page) to SCREENSHOT_DIR and return their paths. The
+        page that shows the recovery key is never photographed."""
+        name = self._name("wizard-shots")
+        done = boot_harness._docker(
+            *step_command(name, self.tag, self.volume, ["export-shots"], script=IN_CONTAINER_WIZARD_SCRIPT)[1:],
+            timeout=MEDIA_STEP_TIMEOUT_S,
+        )
+        if done.returncode != 0:
+            raise BootEnvironmentError(f"exporting the screenshots failed: {_tail(done.stderr)}")
+        SCREENSHOT_DIR.mkdir(exist_ok=True)
+        for old in SCREENSHOT_DIR.glob("*.png"):  # the last run's pictures must not pass for this run's
+            old.unlink()
+        kept: list[Path] = []
+        with tarfile.open(fileobj=io.BytesIO(done.stdout), mode="r:") as archive:
+            for member in archive.getmembers():
+                if (
+                    not member.isfile()
+                    or "/" in member.name
+                    or not member.name.endswith(".png")
+                    or member.size > 8_000_000
+                ):
+                    continue  # only flat PNG files of sane size; nothing else from the guest's volume is trusted
+                extracted = archive.extractfile(member)
+                if extracted is not None:
+                    target = SCREENSHOT_DIR / member.name
+                    target.write_bytes(extracted.read())
+                    kept.append(target)
+        return sorted(kept)
 
     def install(self, iso: Path) -> StepResult:
         """Boot `iso` with the plan medium and the target disk; ends when the guest powers off or the engine's result

@@ -1,0 +1,296 @@
+/*
+ * The install wizard. Same language as the rest of the shell: ink on a pale ground, shape (not colour) for state, colour
+ * only where something needs attention (--attention) or is destructive (--danger). The column matches the conversation's.
+ */
+.install {
+  min-height: 0;
+  overflow-y: auto;
+  scrollbar-color: var(--control-border) transparent;
+  scrollbar-width: thin;
+}
+
+.install__column {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  width: min(100%, var(--column-width));
+  margin-inline: auto;
+  padding: var(--space-6) var(--gutter) var(--space-4);
+}
+
+.install-step {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+}
+
+.install-step__heading {
+  margin: 0;
+  font-size: var(--text-display);
+  font-weight: 300;
+  letter-spacing: -0.02em;
+  line-height: 1.1;
+  text-wrap: balance;
+}
+
+/* Focus arrives here when a step appears; the ring is for keyboard users, so a click or a script's focus draws none. */
+.install-step__heading:focus:not(:focus-visible) {
+  outline: none;
+}
+
+.install-step__intro {
+  max-width: 36rem;
+  margin: 0;
+  text-wrap: pretty;
+}
+
+/* ---- disks */
+.disk-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.disk-choice {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: var(--space-1) var(--space-3);
+  align-items: start;
+  padding: var(--space-3);
+  border: 1px solid var(--control-border);
+  border-radius: var(--radius-field);
+  background: var(--surface);
+}
+
+/* A disk that cannot be chosen is drawn as the dashed "not active" outline the composer already uses. */
+.disk-choice[data-eligible="false"] {
+  border-style: dashed;
+  color: var(--ink-muted);
+}
+
+.disk-choice input {
+  margin-top: 0.35rem;
+}
+
+.disk-choice label {
+  display: flex;
+  flex-direction: column;
+}
+
+.disk-choice__name {
+  font-weight: 600;
+}
+
+.disk-choice__facts {
+  color: var(--ink-muted);
+  font-size: var(--text-small);
+}
+
+.disk-choice__refusal {
+  grid-column: 2;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0 var(--space-2);
+  margin: 0;
+  font-size: var(--text-small);
+}
+
+.disk-choice__detail {
+  color: var(--ink-muted);
+}
+
+/* ---- forms */
+.install-form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+}
+
+.install-field {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  max-width: 28rem;
+}
+
+.install-field label {
+  font-weight: 600;
+}
+
+.install-field input:not([type="checkbox"]) {
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--control-border);
+  border-radius: var(--radius-control);
+  background: var(--surface);
+  color: var(--ink);
+  font: inherit;
+}
+
+.install-field--check {
+  flex-direction: row;
+  align-items: flex-start;
+  gap: var(--space-3);
+  max-width: 36rem;
+}
+
+.install-field--check label {
+  font-weight: 400;
+}
+
+.install-field__hint {
+  margin: 0;
+  color: var(--ink-muted);
+  font-size: var(--text-small);
+}
+
+.install-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-3);
+}
+
+.install-button {
+  padding: var(--space-2) var(--space-4);
+  border: 1px solid var(--ink);
+  border-radius: var(--radius-control);
+  background: var(--ink);
+  color: var(--ground);
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.install-button--quiet {
+  border-color: var(--control-border);
+  background: transparent;
+  color: var(--ink);
+}
+
+.install-button--danger {
+  border-color: var(--danger);
+  background: var(--danger);
+  color: var(--ground);
+}
+
+/* Off controls are dashed and muted, as the disabled composer is. */
+.install-button:disabled {
+  border-style: dashed;
+  border-color: var(--control-border);
+  background: transparent;
+  color: var(--ink-muted);
+  cursor: not-allowed;
+}
+
+/* ---- review */
+.install-summary {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: var(--space-1) var(--space-6);
+  margin: 0;
+}
+
+.install-summary dt {
+  color: var(--ink-muted);
+}
+
+.install-summary dd {
+  margin: 0;
+}
+
+.install-warning {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin: 0;
+  color: var(--danger);
+  font-weight: 600;
+}
+
+/* ---- notes (status, problems) */
+.install-note {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin: 0;
+}
+
+.install-note--block {
+  align-items: flex-start;
+  padding: var(--space-3);
+  border: 1px solid var(--control-border);
+  border-radius: var(--radius-field);
+  background: var(--surface);
+}
+
+.install-note--attention .state-mark {
+  color: var(--attention);
+}
+
+.install-note__title {
+  margin: 0;
+  font-weight: 600;
+}
+
+.install-note__detail {
+  margin: var(--space-1) 0 0;
+  color: var(--ink-muted);
+  font-size: var(--text-small);
+}
+
+/* ---- progress */
+.install-progress {
+  width: 100%;
+  height: 0.75rem;
+  accent-color: var(--ink);
+}
+
+.install-progress__caption {
+  margin: 0;
+}
+
+.install-steps {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: var(--text-small);
+}
+
+.install-steps li {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.install-steps li[data-state="pending"] {
+  color: var(--ink-muted);
+}
+
+.install-steps li[data-state="failed"] .state-mark {
+  color: var(--danger);
+}
+
+/* ---- recovery key */
+.recovery-key {
+  min-inline-size: 0;
+  margin: 0;
+  padding: var(--space-4);
+  border: 1px solid var(--ink);
+  border-radius: var(--radius-field);
+  background: var(--surface);
+}
+
+.recovery-key code {
+  font-family: ui-monospace, "DejaVu Sans Mono", "Liberation Mono", monospace;
+  font-size: 1.25rem;
+  letter-spacing: 0.04em;
+  line-height: 1.8;
+  overflow-wrap: anywhere;
+  user-select: all;
+}

@@ -25,6 +25,36 @@ Docker (there is no hypervisor on the development machine; same reasons and cont
 A missing or partial result is always a failure (no events, no result event, no prompt, no self-check, a missing check). A failed
 install fails the three boots instead of skipping them.
 
+## The wizard test
+
+`tests/end_to_end/test_wizard_iso.py` (marker `e2e`) installs through the **install wizard itself**, which the test above does not
+touch (it uses a plan medium). The live ISO boots under TCG with its kiosk running and a blank 20 GiB disk, and the test does what a
+person does:
+
+- **Keyboard.** QEMU's monitor socket takes `sendkey`, so the guest gets real key presses and the kiosk's browser handles them as it would
+  from a person: it chooses the disk, names the account, types the passphrase twice and the disk's name, waits for the installation, shows
+  the recovery key, confirms it and presses "Restart now".
+- **Screen.** `screendump` takes the guest's display and `tesseract` (in the QEMU image) reads it three ways (automatic layout, sparse text,
+  and an enlarged copy), because no one mode reads every page. Each step starts only when the text its page should show is on screen, and
+  fails, with what the screen did show, if it never appears: there are no guessed delays.
+- **Console.** The guest forwards its journal to the serial console, so the installer helper's own log lines (`operation disks done`,
+  `installation started on ...`, `installation succeeded`, `operation reboot done`) are what prove each request came from the page.
+- **Then** the installed disk is booted through BIOS and the test does what a person does at its first start: the unlock prompt is on the
+  **screen** (the wizard adds no `console=ttyS0` to the installed kernel line, so there is nothing on the serial console to read), it types the
+  passphrase it gave the wizard, and waits for the assistant's page, failing if the installer's page appears (an installed system has no
+  helper). The 18 serial self-checks are not part of this run: they need `pai.selfcheck=1` on the installed kernel line, which only the plan
+  install adds, and that test covers them.
+
+A screenshot of every page is kept in `%TEMP%/pai-e2e-wizard-shots/` (PNG); the pages that show the recovery key and the typed passphrase
+(the unlock prompt) are neither kept nor described in a failure message. `PAI_INSTALL_KEEP_VOLUME=1` keeps the run's Docker volume (the installed
+disk, the passphrase and the pictures) so the installed boot can be re-run without another install: remove it by hand afterwards. The passphrase for this run is lower-case letters and digits only (a shifted key is one more thing a slow
+emulated keyboard can drop) and goes to the container on standard input into a file in the run's throwaway volume. The driver is
+`tests/end_to_end/container_wizard.py`; `python3 container_wizard.py run ISO --memory-mib N --cpus N --stop-after passphrase` (inside the
+QEMU container, with `prepare` run first) walks only the pages before the one that starts the installation, which is the quick way to check a
+change to the keyboard navigation. The pure parts (key names, image encoding, text matching, the stage runner, the QEMU command) and the host
+side (what makes a console a pass, the screenshot export) are unit-tested without Docker (`test_container_wizard.py`,
+`test_wizard_harness.py`). `PAI_WIZARD_TIMEOUT` (default 9000 s) bounds the run; the kiosk makes it slower than the plan install.
+
 ## Running it
 
 ```
@@ -93,6 +123,9 @@ volumes are `pai-instharness-vol-<pid>-<id>` and removed when the session ends. 
 
 ## Limits
 
+* This harness drives the installer through a plan medium (`pai.install=auto`), not through the wizard. The wizard's pieces are tested apart: the helper and
+  the backend routes by unit tests and a contract test (`tests/security/test_install_wizard.py`), the page by its own tests, and the helper's units were started
+  under real systemd in a privileged container with a real engine child (see `docs/development/INSTALLER.md`). The wizard on a booted ISO is `test_wizard_iso.py` (above).
 * Software emulation only: timing, and anything that depends on real hardware (firmware quirks, real disks, TPM) is not covered.
 * The UEFI boot uses OVMF without Secure Boot; GRUB is unsigned. The BIOS and UEFI boots share one disk, so the second boot starts from
   what the first left.
