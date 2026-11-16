@@ -1,6 +1,6 @@
 # Development Status
 
-Last updated: 2026-11-15. Read this first when resuming. Two commits exist on `main`: `Initial commit of Private AI OS` (not made by the assistant) and `Phase 1: kiosk session handoff and encrypted LUKS2 installer (M1.2-M1.5)`, which holds the work described below. The initial commit is on `origin/main`; the Phase 1 commit was local only when this was written (check `git status -sb` for the current state).
+Last updated: 2026-11-16. Read this first when resuming. The history on `main` is `Initial commit of Private AI OS` (not made by the assistant), `Phase 1: kiosk session handoff and encrypted LUKS2 installer (M1.2-M1.5)` and `Add the install wizard (M1.5b), driven end to end through the real kiosk`; the first two are on `origin/main`, the wizard commit was local only when this was written (check `git status -sb` for the current state).
 
 ## Where we are
 
