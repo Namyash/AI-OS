@@ -9,9 +9,11 @@ from pathlib import Path
 
 import pytest
 
+from kiosk import handoff
 from kiosk.errors import KioskError
 from kiosk.handoff import MAX_FILE_BYTES, Endpoint, Session, mint_session, parse_endpoint, wait_for_handoff
 from kiosk.tests.fake_backend import TOKEN, FakeBackend
+from kiosk.tests.support import HANG_TIMEOUT
 
 
 # ------------------------------------------------------------------------------------------ the endpoint file
@@ -101,10 +103,10 @@ def test_it_waits_for_files_the_backend_has_not_published_yet(tmp_path: Path) ->
     thread = threading.Thread(target=publish_later)
     thread.start()
     started = time.monotonic()
-    _, token = wait_for_handoff(endpoint_file, token_file, timeout=10)
+    _, token = wait_for_handoff(endpoint_file, token_file, timeout=2 * HANG_TIMEOUT)
     thread.join()
     assert token == TOKEN
-    assert 0.7 < time.monotonic() - started < 5
+    assert 0.7 < time.monotonic() - started < HANG_TIMEOUT
 
 
 def test_the_wait_is_bounded_and_names_the_file_that_never_appeared_and_nothing_else(tmp_path: Path) -> None:
@@ -113,7 +115,7 @@ def test_the_wait_is_bounded_and_names_the_file_that_never_appeared_and_nothing_
     started = time.monotonic()
     with pytest.raises(KioskError) as caught:
         wait_for_handoff(endpoint_file, token_file, timeout=0.6)
-    assert 0.5 < time.monotonic() - started < 5
+    assert 0.5 < time.monotonic() - started < HANG_TIMEOUT
     assert str(token_file) in str(caught.value)
     assert str(endpoint_file) not in str(caught.value)
     assert "0.6 s" in str(caught.value)
@@ -126,8 +128,8 @@ def test_a_token_of_the_wrong_form_fails_at_once_and_is_never_quoted(tmp_path: P
     files = write_files(tmp_path, token=token)
     started = time.monotonic()
     with pytest.raises(KioskError) as caught:
-        wait_for_handoff(*files, timeout=30)
-    assert time.monotonic() - started < 5, "a malformed file will not fix itself: waiting is pointless"
+        wait_for_handoff(*files, timeout=2 * HANG_TIMEOUT)
+    assert time.monotonic() - started < HANG_TIMEOUT, "a malformed file will not fix itself: waiting is pointless"
     assert token.strip() == "" or token.strip() not in str(caught.value)
 
 
@@ -160,7 +162,7 @@ def test_a_file_that_cannot_be_read_fails_at_once_naming_the_path(tmp_path: Path
 
 
 # ------------------------------------------------------------------------------------------ minting a session
-def mint(backend: FakeBackend, *, retry_for: float = 0.0, timeout: float = 5.0) -> Session:
+def mint(backend: FakeBackend, *, retry_for: float = 0.0, timeout: float = HANG_TIMEOUT) -> Session:
     return mint_session(Endpoint(backend.origin), backend.token, timeout=timeout, retry_for=retry_for)
 
 
@@ -189,6 +191,26 @@ def test_the_session_carries_an_expiry_derived_from_what_the_backend_said(backen
     assert before + 7200 <= session.expires_at <= after + 7200
 
 
+@pytest.mark.parametrize(
+    ("wall_clock", "running", "age"),
+    [
+        (600, 600, 600),
+        (600 - 5.5 * 3600, 600, 600),  # the clock was hours fast and has been corrected
+        (13 * 3600, 60, 13 * 3600),  # the machine was suspended over night
+        (0, 0, 0),
+    ],
+    ids=["normal", "clock-set-back", "suspended", "just-minted"],
+)
+def test_a_session_is_as_old_as_the_older_of_its_two_clocks(
+    monkeypatch: pytest.MonkeyPatch, wall_clock: float, running: float, age: float
+) -> None:
+    session = Session("abcdefghijklmnop", expires_in=3600, minted_at=1_000_000.0, minted_at_monotonic=500.0)
+    monkeypatch.setattr(handoff.time, "time", lambda: 1_000_000.0 + wall_clock)
+    monkeypatch.setattr(handoff.time, "monotonic", lambda: 500.0 + running)
+    assert session.age() == age
+    assert session.expires_at == 1_003_600.0
+
+
 def test_the_session_id_is_not_part_of_its_repr(backend: FakeBackend) -> None:
     session = mint(backend)
     assert session.session_id not in repr(session)
@@ -206,7 +228,7 @@ def test_the_environments_proxy_settings_never_see_the_token(
             monkeypatch.setenv(name, proxy)
         monkeypatch.delenv("no_proxy", raising=False)
         monkeypatch.delenv("NO_PROXY", raising=False)
-        session = mint(backend, timeout=3)
+        session = mint(backend)
     assert session.session_id == backend.issued[0]
 
 
@@ -225,7 +247,7 @@ def test_a_redirect_is_never_followed_so_the_token_cannot_be_forwarded(backend: 
 def test_a_refused_token_is_reported_without_quoting_it(backend: FakeBackend) -> None:
     backend.token = "another-token-0123456789"  # noqa: S105 - a test value, not a credential
     with pytest.raises(KioskError) as caught:
-        mint_session(Endpoint(backend.origin), TOKEN, timeout=5, retry_for=0)
+        mint_session(Endpoint(backend.origin), TOKEN, timeout=HANG_TIMEOUT, retry_for=0)
     assert "HTTP 401" in str(caught.value)
     assert TOKEN not in str(caught.value)
 
@@ -268,6 +290,7 @@ def test_any_success_status_but_201_is_refused(backend: FakeBackend, status: int
         (b'{"session_id": "abcdefghijklmnop", "expires_in": NaN}', "expires_in"),
         (b'{"session_id": "abcdefghijklmnop", "expires_in": Infinity}', "expires_in"),
         (b'{"session_id": "abcdefghijklmnop", "expires_in": 1e12}', "expires_in"),
+        (b'{"session_id": "abcdefghijklmnop", "expires_in": 1' + b"0" * 400 + b"}", "expires_in"),
     ],
 )
 def test_a_reply_that_is_not_exactly_the_documented_shape_is_refused(
@@ -301,7 +324,7 @@ def test_a_backend_that_is_not_listening_is_reported_after_the_bound(backend: Fa
     started = time.monotonic()
     with pytest.raises(KioskError, match="cannot reach the backend") as caught:
         mint_session(Endpoint(f"http://127.0.0.1:{free_port()}"), TOKEN, timeout=2, retry_for=0.7)
-    assert 0.6 < time.monotonic() - started < 6
+    assert 0.6 < time.monotonic() - started < HANG_TIMEOUT
     assert TOKEN not in str(caught.value)
 
 
@@ -310,7 +333,8 @@ def test_a_backend_that_starts_late_is_found_by_the_retries() -> None:
     late = FakeBackend()
     threading.Timer(0.8, late.start, args=(port,)).start()
     try:
-        session = mint_session(Endpoint(f"http://127.0.0.1:{port}"), late.token, timeout=2, retry_for=10)
+        endpoint = Endpoint(f"http://127.0.0.1:{port}")
+        session = mint_session(endpoint, late.token, timeout=HANG_TIMEOUT, retry_for=HANG_TIMEOUT)
         assert session.session_id == late.issued[0]
     finally:
         time.sleep(0.1)
@@ -318,8 +342,8 @@ def test_a_backend_that_starts_late_is_found_by_the_retries() -> None:
 
 
 def test_a_backend_that_accepts_but_never_answers_times_out(backend: FakeBackend) -> None:
-    backend.mint_delay = 3
+    backend.mint_delay = 2 * HANG_TIMEOUT
     started = time.monotonic()
     with pytest.raises(KioskError, match="cannot reach the backend"):
         mint(backend, timeout=0.5)
-    assert time.monotonic() - started < 2.5
+    assert time.monotonic() - started < HANG_TIMEOUT

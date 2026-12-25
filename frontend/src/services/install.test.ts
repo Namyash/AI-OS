@@ -1,5 +1,5 @@
-import { describe, expect, it } from 'vitest';
-import { jsonResponse, makeClient } from '../test/fakes';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { hangingFetch, jsonResponse, makeClient } from '../test/fakes';
 import {
   fakeInstallBackend,
   installState,
@@ -8,11 +8,13 @@ import {
   steps,
   TARGET_DISK,
 } from '../test/install-fakes';
+import type { ApiClient } from './api-client';
 import { ApiError } from './api-error';
 import {
   acknowledgeRecoveryKey,
   fetchDisks,
   fetchInstallState,
+  INSTALL_TIMEOUT_MS,
   isInstallProbe,
   isInstallState,
   requestRestart,
@@ -59,6 +61,33 @@ describe('the install replies are checked, not trusted', () => {
 
   it.each([null, 'text', 3, [], {}, { available: 'no' }])('rejects %j as a probe answer', (value) => {
     expect(isInstallProbe(value)).toBe(false);
+  });
+});
+
+describe('a helper that is slow to answer', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it.each([
+    ['the state', (client: ApiClient) => fetchInstallState(client)],
+    ['the disks', (client: ApiClient) => fetchDisks(client)],
+    ['the start', (client: ApiClient) => startInstall(client, REQUEST)],
+    ['the recovery key', (client: ApiClient) => revealRecoveryKey(client)],
+    ['the confirmation', (client: ApiClient) => acknowledgeRecoveryKey(client)],
+    ['the restart', (client: ApiClient) => requestRestart(client)],
+  ])('gets the whole time the installer may take for %s', async (_name, call) => {
+    vi.useFakeTimers();
+    let outcome = 'waiting';
+    const client = makeClient(hangingFetch, { timeoutMs: 100 });
+    call(client).catch((error: ApiError) => {
+      outcome = error.kind;
+    });
+
+    await vi.advanceTimersByTimeAsync(INSTALL_TIMEOUT_MS - 1);
+    expect(outcome).toBe('waiting');
+    await vi.advanceTimersByTimeAsync(1);
+    expect(outcome).toBe('timeout');
   });
 });
 

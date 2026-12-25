@@ -37,7 +37,7 @@ python3 -I -B "$REPO/installer/tests/integration/real_tools_check.py" "$LOOP" "$
 
 # The loop device must detach and nothing may remain mapped or mounted.
 losetup -d "$LOOP"
-if losetup --list --noheadings | grep -q "$IMAGE"; then echo "FAIL  the loop device is still attached"; exit 1; fi
+if [ -n "$(losetup --associated "$IMAGE")" ]; then echo "FAIL  the loop device is still attached"; exit 1; fi
 LOOP=""
 echo "PASS  the loop device is detached"
 echo "ALL REAL-TOOL CHECKS PASSED"

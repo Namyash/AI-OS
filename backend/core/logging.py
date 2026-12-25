@@ -8,8 +8,10 @@ those from third-party loggers such as uvicorn. Three layers, from most to least
    ``unregister_secret``, so the registry stays as small as the number of secrets that are alive.
 2. ``key=value`` / ``"key": "value"`` pairs, and structured ``extra`` fields, whose key looks secret-bearing
    (see ``_SENSITIVE_WORDS``) have the value masked. The value of an ``authorization`` or ``cookie`` key is a
-   whole header (``Basic <credentials>``, ``a=1; b=2``), so it is masked to the end of its line; the value of
-   any other key is one quoted string, one ``Bearer <credentials>`` pair or one word.
+   whole header (``Basic <credentials>``, ``a=1; b=2``) and a passphrase is several words, so these are masked to the
+   end of the line; the value of any other key is one quoted string, one ``Bearer <credentials>`` pair or one word.
+   A quoted string may hold escaped quotes, and one that is never closed (a line that was cut off) is masked to the
+   end of its line.
 3. ``Bearer <credentials>`` anywhere in a message is masked.
 
 The key list is deliberately broad: an over-masked value costs a log line, a leaked one costs a credential.
@@ -26,16 +28,19 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import re
 import sys
+import threading
 from collections.abc import Mapping
 from datetime import UTC, datetime
 
 REDACTED = "[REDACTED]"
-_MIN_SECRET_LENGTH = 8
+# A shorter literal would mask ordinary text wherever it happens to occur.
+MIN_SECRET_LENGTH = 8
 _MAX_DEPTH = 8
-# Header-style keys: the value is a whole header ("Basic <credentials>", "a=1; b=2"), not a single word.
-_LINE_VALUED_WORDS = ("authorization", "cookie")
+# Keys whose value is more than one word: a whole header ("Basic <credentials>", "a=1; b=2"), or a passphrase.
+_LINE_VALUED_WORDS = ("authorization", "cookie", "passphrase")
 _SENSITIVE_WORDS = (*_LINE_VALUED_WORDS, "token", "password", "passwd", "secret", "credential", "key", "session")
 
 _WORDS_PATTERN = "|".join(_SENSITIVE_WORDS)
@@ -48,8 +53,9 @@ _SENSITIVE_ASSIGNMENT = re.compile(
     rf"""(?<![\w.-])["']?(?=[\w.-]*(?:{_WORDS_PATTERN}))[\w.-]+["']?\s*[:=]\s*""",
     re.IGNORECASE,
 )
-_WORD_VALUE = re.compile(r""""[^"]*"|'[^']*'|(?:bearer\s+)?\S+""", re.IGNORECASE)
-_LINE_VALUE = re.compile(r""""[^"]*"|'[^']*'|[^\r\n]+""")
+_QUOTED = r""""(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'"""
+_WORD_VALUE = re.compile(rf"""{_QUOTED}|["'][^\r\n]*|(?:bearer\s+)?\S+""", re.IGNORECASE | re.DOTALL)
+_LINE_VALUE = re.compile(rf"{_QUOTED}|[^\r\n]+", re.DOTALL)
 _BEARER = re.compile(r"\b(bearer)\s+[A-Za-z0-9._~+/=-]+", re.IGNORECASE)
 
 # Attributes every LogRecord has; anything else on a record came from the caller's ``extra=``.
@@ -59,6 +65,9 @@ _OMITTED_EXTRAS = frozenset({"color_message"})
 
 # Registered literals by owner handle (the value itself unless the caller chose a handle).
 _secrets: Mapping[str, str] = {}
+# Writers read the registry, build a new one and put it in place, from the event loop and from worker threads. Without
+# the lock, two of them at once would lose a registration. Readers take the mapping as it is and need no lock.
+_registry_lock = threading.Lock()
 
 
 def register_secret(value: str, *, owner: str | None = None) -> None:
@@ -68,16 +77,18 @@ def register_secret(value: str, *, owner: str | None = None) -> None:
     handle that is not the secret itself, ``unregister_secret(owner)`` ends it, so a holder that must not keep the
     value (the session store keeps only hashes) can still take it back out of the registry.
     """
-    global _secrets  # process-wide registry; rebuilt rather than mutated, so readers need no lock
-    if len(value) < _MIN_SECRET_LENGTH:
-        raise ValueError(f"a registered secret must be at least {_MIN_SECRET_LENGTH} characters")
-    _secrets = {**_secrets, value if owner is None else owner: value}
+    global _secrets  # process-wide registry
+    if len(value) < MIN_SECRET_LENGTH:
+        raise ValueError(f"a registered secret must be at least {MIN_SECRET_LENGTH} characters")
+    with _registry_lock:
+        _secrets = {**_secrets, value if owner is None else owner: value}
 
 
 def unregister_secret(owner: str) -> None:
     """Stop masking what was registered under ``owner``. Unknown handles are ignored."""
     global _secrets
-    _secrets = {handle: value for handle, value in _secrets.items() if handle != owner}
+    with _registry_lock:
+        _secrets = {handle: value for handle, value in _secrets.items() if handle != owner}
 
 
 def _mask_assignments(text: str) -> str:
@@ -114,6 +125,8 @@ def redact_value(key: str, value: object, depth: int = 0) -> object:
         return REDACTED
     if depth > _MAX_DEPTH:
         return "[TRUNCATED]"
+    if isinstance(value, float) and not math.isfinite(value):
+        return str(value)  # JSON has no spelling for these: json.dumps would write a line no JSON reader accepts
     if value is None or isinstance(value, bool | int | float):
         return value
     if isinstance(value, Mapping):

@@ -95,6 +95,20 @@ def mounted_whole_disk(system: FakeSystem) -> dict[str, str]:
     return {"path": "/dev/sdc"}
 
 
+def mounted_btrfs(system: FakeSystem) -> dict[str, str]:
+    """btrfs mounts have an anonymous device number: only the source column says which disk they are on."""
+    system.add_disk("sdc", devt="8:32", size_gib=64, partitions=[(1, "8:33")])
+    system.symlinks["/dev/disk/by-label/data"] = "/dev/sdc1"
+    system.add_mount("0:52", "/mnt/data", "btrfs", "/dev/disk/by-label/data")
+    return {"path": "/dev/sdc"}
+
+
+def live_medium_on_btrfs(system: FakeSystem) -> dict[str, str]:
+    system.add_disk("sdc", devt="8:32", size_gib=64, partitions=[(1, "8:33")])
+    system.add_mount("0:53", "/run/live/medium", "btrfs", "/dev/sdc1")
+    return {"path": "/dev/sdc"}
+
+
 def swap_partition(system: FakeSystem) -> dict[str, str]:
     system.add_disk("sdc", devt="8:32", size_gib=64, partitions=[(1, "8:33")])
     system.swaps.append("/dev/disk/by-id/swapalias")
@@ -166,6 +180,8 @@ REFUSALS: dict[str, tuple[Builder, str]] = {
     "live-medium-no-partitions": (live_medium_without_partitions, "live-medium"),
     "mounted-partition": (mounted_partition, "mounted"),
     "mounted-whole-disk": (mounted_whole_disk, "mounted"),
+    "mounted-btrfs": (mounted_btrfs, "mounted"),
+    "live-medium-on-btrfs": (live_medium_on_btrfs, "live-medium"),
     "swap": (swap_partition, "swap"),
     "active-mapping": (active_mapping, "active-mapping"),
     "nested-mapping-mounted": (nested_mapping_mounted, "mounted"),
@@ -241,6 +257,39 @@ class UnreadableTables(FakeSystem):
         return super().read_text(path)
 
     broken: tuple[str, ...] = ()
+
+
+def test_a_mount_whose_source_is_no_device_any_more_blocks_nothing() -> None:
+    system = FakeSystem.live_machine()
+    system.add_mount("0:60", "/mnt/gone", "btrfs", "/dev/sdz1")
+    assert resolve_target(TargetSpec(path="/dev/sda"), system).name == "sda"
+
+
+def test_a_swap_area_on_another_disk_blocks_nothing() -> None:
+    system = FakeSystem.live_machine()
+    system.add_disk("sdc", devt="8:32", size_gib=64, partitions=[(1, "8:33")])
+    system.swaps.append("/dev/sdc1")
+    assert resolve_target(TargetSpec(path="/dev/sda"), system).name == "sda"
+
+
+def test_a_size_that_is_not_a_number_fails_closed() -> None:
+    system = FakeSystem.live_machine()
+    system.files["/sys/block/sda/size"] = "many\n"
+    assert refusal(system, {"path": "/dev/sda"}).reason == "unreadable"
+
+
+@pytest.mark.parametrize("directory", ["/sys/block/sdc", "/sys/block/sdc/holders"])
+def test_a_directory_that_cannot_be_listed_fails_closed(directory: str) -> None:
+    class Unlistable(FakeSystem):
+        def listdir(self, path: str) -> list[str]:
+            if path == directory:
+                raise OSError("unreadable")
+            return super().listdir(path)
+
+    system = Unlistable.live_machine()
+    system.add_disk("sdc", devt="8:32", size_gib=64)
+    system.dirs.add("/sys/block/sdc/holders")
+    assert refusal(system, {"path": "/dev/sdc"}).reason == "unreadable"
 
 
 @pytest.mark.parametrize(

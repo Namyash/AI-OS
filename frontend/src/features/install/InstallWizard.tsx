@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { StateMark } from '../../components/StateMark';
 import type { ApiClient } from '../../services/api-client';
 import { type Disk, type InstallState, startInstall } from '../../services/install';
@@ -26,7 +26,8 @@ interface InstallWizardProps {
  * The installer's front end: four steps of questions while nothing is running, then progress, then the recovery key.
  * What is on screen follows the installer's own phase, so a page that is reloaded half way through lands where the
  * installation is, not at the start. The passphrase lives here, in memory, from the moment it is typed until the
- * installation has been started; it is never written anywhere by this page.
+ * installation has been started (whether the answer to the start or a later look at the installer says so); it is never
+ * written anywhere by this page.
  */
 export function InstallWizard({ client, state, contact, refresh }: InstallWizardProps) {
   const [step, setStep] = useState<Step>('disk');
@@ -37,6 +38,27 @@ export function InstallWizard({ client, state, contact, refresh }: InstallWizard
   const [repeat, setRepeat] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [refusal, setRefusal] = useState<Refusal | null>(null);
+  /** A start this page asked for, until the installer has said what became of it. */
+  const openStart = useRef<'none' | 'accepted' | 'unanswered'>('none');
+
+  /** Back to the top with the passphrase gone: what a run that has begun, or a new choice of disk, leaves to do. */
+  const startOver = useCallback(() => {
+    setPassphrase('');
+    setRepeat('');
+    setRefusal(null);
+    setSubmitting(false);
+    setStep('disk');
+  }, []);
+
+  // What the installer says next settles a start. If it has run (even if it has already failed), what was typed has done
+  // its work. A start whose answer never came may also not have gone through: then the page stays as it is.
+  useEffect(() => {
+    const begun = state.phase === 'running' || state.phase === 'succeeded';
+    if (begun || openStart.current === 'accepted' || (openStart.current === 'unanswered' && state.phase === 'failed')) {
+      openStart.current = 'none';
+      startOver();
+    }
+  }, [state, startOver]);
 
   const go = (target: Step) => {
     setRefusal(null);
@@ -50,6 +72,7 @@ export function InstallWizard({ client, state, contact, refresh }: InstallWizard
     }
     setSubmitting(true);
     setRefusal(null);
+    openStart.current = 'none';
     try {
       await startInstall(client, {
         disk: disk.name,
@@ -59,23 +82,20 @@ export function InstallWizard({ client, state, contact, refresh }: InstallWizard
         hostname: hostname.trim(),
         passphrase,
       });
-      setPassphrase('');
-      setRepeat('');
-      setStep('disk'); // if this run fails, the way forward starts at the top: the passphrase has to be typed again
-      await refresh();
     } catch (error) {
-      setRefusal(describeStartFailure(error));
-      await refresh(); // the start may have gone through although the answer did not arrive
-    } finally {
+      const failure = describeStartFailure(error);
+      openStart.current = failure.mayHaveStarted ? 'unanswered' : 'none';
+      setRefusal(failure);
+      await refresh();
       setSubmitting(false);
+      return;
     }
-  };
-
-  const startOver = () => {
+    // The page stays on this question, with nothing left to press, until the installer says where it is. Going on before
+    // that would show the first question again for a moment (seconds on a slow computer), as if nothing had been started.
+    openStart.current = 'accepted';
     setPassphrase('');
     setRepeat('');
-    setRefusal(null);
-    setStep('disk');
+    await refresh();
   };
 
   return (

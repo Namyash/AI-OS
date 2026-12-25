@@ -15,6 +15,7 @@ import pytest
 
 from kiosk import cdp
 from kiosk.cdp import CdpClient, CdpError, CdpTimeout
+from kiosk.tests.support import HANG_TIMEOUT
 
 
 @dataclass
@@ -27,7 +28,7 @@ class Peer:
     raw: bytes = b""
     _buffer: bytes = b""
 
-    def next_command(self, timeout: float = 5.0) -> dict[str, Any]:
+    def next_command(self, timeout: float = HANG_TIMEOUT) -> dict[str, Any]:
         deadline = time.monotonic() + timeout
         while b"\0" not in self._buffer:
             assert time.monotonic() < deadline, "the client sent no command"
@@ -81,12 +82,12 @@ def call_in_thread(client: CdpClient, *args: Any, **kwargs: Any) -> tuple[thread
 
 def test_a_command_is_one_compact_json_object_ending_in_a_nul_byte(pair: Pair) -> None:
     client, peer = pair
-    thread, outcome = call_in_thread(client, "Storage.setCookies", {"cookies": []}, timeout=5)
+    thread, outcome = call_in_thread(client, "Storage.setCookies", {"cookies": []}, timeout=HANG_TIMEOUT)
     command = peer.next_command()
     assert peer.raw == b'{"id":1,"method":"Storage.setCookies","params":{"cookies":[]}}'
     assert command == {"id": 1, "method": "Storage.setCookies", "params": {"cookies": []}}
     peer.reply(command, {"ok": True})
-    thread.join(5)
+    thread.join(HANG_TIMEOUT)
     assert outcome["result"] == {"ok": True}
 
 
@@ -94,42 +95,42 @@ def test_a_page_command_carries_the_flat_session_id_and_ids_are_not_reused(pair:
     client, peer = pair
     for expected_id in (1, 2):
         thread, _ = call_in_thread(
-            client, "Runtime.evaluate", {"expression": "1"}, session_id="PAGE-SESSION", timeout=5
+            client, "Runtime.evaluate", {"expression": "1"}, session_id="PAGE-SESSION", timeout=HANG_TIMEOUT
         )
         command = peer.next_command()
         assert command["sessionId"] == "PAGE-SESSION"
         assert command["id"] == expected_id
         peer.reply(command)
-        thread.join(5)
+        thread.join(HANG_TIMEOUT)
 
 
 def test_a_command_without_parameters_has_none(pair: Pair) -> None:
     client, peer = pair
-    thread, _ = call_in_thread(client, "Target.getTargets", timeout=5)
+    thread, _ = call_in_thread(client, "Target.getTargets", timeout=HANG_TIMEOUT)
     command = peer.next_command()
     assert "params" not in command
     assert "sessionId" not in command
     peer.reply(command)
-    thread.join(5)
+    thread.join(HANG_TIMEOUT)
 
 
 def test_a_reply_split_across_writes_is_reassembled(pair: Pair) -> None:
     client, peer = pair
-    thread, outcome = call_in_thread(client, "Browser.getVersion", timeout=5)
+    thread, outcome = call_in_thread(client, "Browser.getVersion", timeout=HANG_TIMEOUT)
     command = peer.next_command()
     payload = json.dumps({"id": command["id"], "result": {"product": "Chrome/1"}}).encode() + b"\0"
     for index in range(0, len(payload), 5):
         os.write(peer.writes, payload[index : index + 5])
         time.sleep(0.01)
-    thread.join(5)
+    thread.join(HANG_TIMEOUT)
     assert outcome["result"] == {"product": "Chrome/1"}
 
 
 def test_two_replies_in_one_write_are_both_delivered_whatever_the_order(pair: Pair) -> None:
     client, peer = pair
-    first, first_outcome = call_in_thread(client, "A", timeout=5)
+    first, first_outcome = call_in_thread(client, "A", timeout=HANG_TIMEOUT)
     command_a = peer.next_command()
-    second, second_outcome = call_in_thread(client, "B", timeout=5)
+    second, second_outcome = call_in_thread(client, "B", timeout=HANG_TIMEOUT)
     command_b = peer.next_command()
     both = (
         json.dumps({"id": command_b["id"], "result": {"n": "b"}})
@@ -137,30 +138,31 @@ def test_two_replies_in_one_write_are_both_delivered_whatever_the_order(pair: Pa
         + json.dumps({"id": command_a["id"], "result": {"n": "a"}})
     )
     os.write(peer.writes, both.encode() + b"\0")
-    first.join(5)
-    second.join(5)
+    first.join(HANG_TIMEOUT)
+    second.join(HANG_TIMEOUT)
     assert first_outcome["result"] == {"n": "a"}
     assert second_outcome["result"] == {"n": "b"}
 
 
 def test_events_are_ignored_and_do_not_disturb_the_reply(pair: Pair) -> None:
     client, peer = pair
-    thread, outcome = call_in_thread(client, "Page.navigate", {"url": "http://127.0.0.1:1/"}, timeout=5)
+    thread, outcome = call_in_thread(client, "Page.navigate", {"url": "http://127.0.0.1:1/"}, timeout=HANG_TIMEOUT)
     command = peer.next_command()
     peer.send({"method": "Page.frameStartedLoading", "params": {"frameId": "F"}, "sessionId": "S"})
     peer.send({"method": "Target.targetCreated", "params": {}})
     peer.reply(command, {"frameId": "F"})
-    thread.join(5)
+    thread.join(HANG_TIMEOUT)
     assert outcome["result"] == {"frameId": "F"}
 
 
 def test_an_error_reply_raises_with_the_browsers_reason_and_never_the_parameters(pair: Pair) -> None:
     client, peer = pair
     secret = "SECRET-COOKIE-VALUE-0123456789"  # noqa: S105 - a test value, not a credential
-    thread, outcome = call_in_thread(client, "Storage.setCookies", {"cookies": [{"value": secret}]}, timeout=5)
+    cookies = {"cookies": [{"value": secret}]}
+    thread, outcome = call_in_thread(client, "Storage.setCookies", cookies, timeout=HANG_TIMEOUT)
     command = peer.next_command()
     peer.send({"id": command["id"], "error": {"code": -32602, "message": "Invalid cookie fields"}})
-    thread.join(5)
+    thread.join(HANG_TIMEOUT)
     error = outcome["error"]
     assert isinstance(error, CdpError)
     assert "Storage.setCookies" in str(error)
@@ -171,20 +173,20 @@ def test_an_error_reply_raises_with_the_browsers_reason_and_never_the_parameters
 @pytest.mark.parametrize("error", [{"code": 1}, "text", 5, {"message": 7}])
 def test_an_error_reply_of_an_unexpected_shape_still_raises(pair: Pair, error: object) -> None:
     client, peer = pair
-    thread, outcome = call_in_thread(client, "X", timeout=5)
+    thread, outcome = call_in_thread(client, "X", timeout=HANG_TIMEOUT)
     command = peer.next_command()
     peer.send({"id": command["id"], "error": error})
-    thread.join(5)
+    thread.join(HANG_TIMEOUT)
     assert isinstance(outcome["error"], CdpError)
     assert "no reason given" in str(outcome["error"])
 
 
 def test_a_result_that_is_not_an_object_is_refused(pair: Pair) -> None:
     client, peer = pair
-    thread, outcome = call_in_thread(client, "X", timeout=5)
+    thread, outcome = call_in_thread(client, "X", timeout=HANG_TIMEOUT)
     command = peer.next_command()
     peer.send({"id": command["id"], "result": [1, 2]})
-    thread.join(5)
+    thread.join(HANG_TIMEOUT)
     assert isinstance(outcome["error"], CdpError)
     assert "not an object" in str(outcome["error"])
 
@@ -194,34 +196,34 @@ def test_a_silent_browser_times_out_within_the_bound_and_a_late_reply_does_no_ha
     started = time.monotonic()
     with pytest.raises(CdpTimeout, match=r"no reply from the browser within 0\.4 s"):
         client.call("Browser.getVersion", timeout=0.4)
-    assert 0.3 < time.monotonic() - started < 3
+    assert 0.3 < time.monotonic() - started < HANG_TIMEOUT
     late = peer.next_command()
     peer.reply(late)  # arrives after the caller gave up
-    thread, outcome = call_in_thread(client, "Browser.getVersion", timeout=5)
+    thread, outcome = call_in_thread(client, "Browser.getVersion", timeout=HANG_TIMEOUT)
     command = peer.next_command()
     peer.reply(command, {"fresh": True})
-    thread.join(5)
+    thread.join(HANG_TIMEOUT)
     assert outcome["result"] == {"fresh": True}
 
 
 def test_calls_from_several_threads_each_get_their_own_reply(pair: Pair) -> None:
     client, peer = pair
-    threads = [call_in_thread(client, f"Method{n}", timeout=10) for n in range(8)]
+    threads = [call_in_thread(client, f"Method{n}", timeout=HANG_TIMEOUT) for n in range(8)]
     commands = [peer.next_command() for _ in range(8)]
     for command in reversed(commands):
         peer.reply(command, {"method": command["method"]})
     for thread, _ in threads:
-        thread.join(10)
+        thread.join(HANG_TIMEOUT)
     assert sorted(outcome["result"]["method"] for _, outcome in threads) == sorted(f"Method{n}" for n in range(8))
 
 
 def test_a_pipe_the_browser_closes_fails_a_waiting_call_and_every_later_one(pair: Pair) -> None:
     client, peer = pair
-    thread, outcome = call_in_thread(client, "Browser.getVersion", timeout=10)
+    thread, outcome = call_in_thread(client, "Browser.getVersion", timeout=HANG_TIMEOUT)
     peer.next_command()
     os.close(peer.writes)
     peer.writes = -1
-    thread.join(5)
+    thread.join(HANG_TIMEOUT)
     assert isinstance(outcome["error"], CdpError)
     assert not isinstance(outcome["error"], CdpTimeout)
     assert "closed the DevTools pipe" in str(outcome["error"])
@@ -241,10 +243,10 @@ def test_writing_to_a_browser_that_stopped_reading_is_an_error_not_a_hang(pair: 
 @pytest.mark.parametrize("garbage", [b"not json", b"{broken", b"\xff\xfe", b"[1,2]", b'"text"', b"123", b"null"])
 def test_a_message_that_is_not_a_protocol_object_closes_the_client(pair: Pair, garbage: bytes) -> None:
     client, peer = pair
-    thread, outcome = call_in_thread(client, "Browser.getVersion", timeout=10)
+    thread, outcome = call_in_thread(client, "Browser.getVersion", timeout=HANG_TIMEOUT)
     peer.next_command()
     peer.send(garbage)
-    thread.join(5)
+    thread.join(HANG_TIMEOUT)
     assert isinstance(outcome["error"], CdpError)
     assert "DevTools message" in str(outcome["error"])
     assert client.closed
@@ -255,10 +257,10 @@ def test_an_oversized_message_without_a_terminator_closes_the_client(
 ) -> None:
     monkeypatch.setattr(cdp, "MAX_MESSAGE_BYTES", 1000)
     client, peer = pair
-    thread, outcome = call_in_thread(client, "Browser.getVersion", timeout=10)
+    thread, outcome = call_in_thread(client, "Browser.getVersion", timeout=HANG_TIMEOUT)
     peer.next_command()
     os.write(peer.writes, b"a" * 5000)
-    thread.join(5)
+    thread.join(HANG_TIMEOUT)
     assert isinstance(outcome["error"], CdpError)
     assert "oversized" in str(outcome["error"])
 
@@ -283,6 +285,28 @@ def test_a_reply_nobody_waits_for_is_dropped_not_kept(pair: Pair) -> None:
     time.sleep(0.2)
     thread, outcome = call_in_thread(client, "Browser.getVersion", timeout=1)
     peer.next_command()  # the real command arrives; the early reply must not have answered it
-    thread.join(5)
+    thread.join(HANG_TIMEOUT)
     assert isinstance(outcome["error"], CdpTimeout)
     assert client._replies == {}
+
+
+def test_a_pipe_that_cannot_be_read_closes_the_client_with_a_reason(monkeypatch: pytest.MonkeyPatch) -> None:
+    def refuse(_descriptor: int, _size: int) -> bytes:
+        raise OSError(5, "Input/output error")
+
+    commands_read, commands_write = os.pipe()
+    replies_read, replies_write = os.pipe()
+    monkeypatch.setattr(cdp.os, "read", refuse)
+    client = CdpClient(replies_read, commands_write)
+    try:
+        deadline = time.monotonic() + HANG_TIMEOUT
+        while not client.closed:
+            assert time.monotonic() < deadline, "the reader thread never noticed"
+            time.sleep(0.01)
+        with pytest.raises(CdpError, match="reading the DevTools pipe failed"):
+            client.call("Target.getTargets", timeout=1)
+    finally:
+        monkeypatch.undo()
+        client.close()
+        for descriptor in (commands_read, replies_write):
+            os.close(descriptor)

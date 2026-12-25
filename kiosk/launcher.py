@@ -10,10 +10,13 @@ Order of events (each phase has its own bound, see ``kiosk.config``):
    with an expiry derived from ``expires_in``), navigate the page to the plain origin URL.
 5. Wait until the page has loaded on that origin and the app shell has rendered; write the readiness file.
 6. Supervise: look at the page every ``status_interval`` seconds (the readiness file follows what the status bar says),
-   renew the session before it expires, and fail when the browser dies.
+   renew the session before it expires, and fail when the browser dies or the page has shown no app shell for
+   ``render_timeout`` seconds (it froze, its process crashed, or it went blank). Nobody at a kiosk can reload a page;
+   the service manager starts the launcher again, and with it a new browser.
 
 ``run`` never returns: it ends with ``StopRequested`` (a SIGTERM or SIGINT, exit status 0) or with a ``KioskError``
-(a non-zero status). Either way the browser is stopped on the way out and the readiness file stops saying ready.
+(a non-zero status). Either way the browser is stopped on the way out and the readiness file stops saying ready; a stop
+request that arrives during that clean-up does not cut it short.
 """
 
 from __future__ import annotations
@@ -22,7 +25,7 @@ import logging
 import os
 import signal
 import time
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from types import FrameType
 from typing import Any, NoReturn
 
@@ -167,32 +170,44 @@ class PageDriver:
 
     # ------------------------------------------------------------------ keeping it up
     def supervise(self, session: handoff.Session) -> NoReturn:
-        """Watch the browser until it dies (``KioskError``) or the process is asked to stop (``StopRequested``)."""
-        next_look = time.monotonic() + self._settings.status_interval
-        renew_at = session.minted_at + RENEW_AT_FRACTION * session.expires_in
+        """Watch the browser until it or its page fails (``KioskError``) or the process is asked to stop
+        (``StopRequested``)."""
+        shell_last_seen = time.monotonic()  # wait_for_shell has just seen it
+        next_look = shell_last_seen + self._settings.status_interval
         while True:
             self.require_browser_alive()
             if time.monotonic() >= next_look:
                 next_look = time.monotonic() + self._settings.status_interval
-                self._refresh_status()
-                if time.time() >= renew_at:
-                    session, renew_at = self._renew(session, renew_at)
+                problem = self._refresh_status()
+                if problem is None:
+                    shell_last_seen = time.monotonic()
+                elif time.monotonic() - shell_last_seen >= self._settings.render_timeout:
+                    raise KioskError(f"the app shell has been gone for {self._settings.render_timeout:g} s: {problem}")
+                if session.age() >= RENEW_AT_FRACTION * session.expires_in:
+                    session = self._renew(session)
             time.sleep(SUPERVISION_SLICE)
 
-    def _refresh_status(self) -> None:
+    def _refresh_status(self) -> str | None:
+        """Look at the page and publish what it shows. Returns why the app shell is not there, None when it is."""
+        problem: str | None = None
+        probe: PageProbe | None = None
         try:
-            probe: PageProbe | None = self._look()
+            probe = self._look()
         except CdpError as exc:
             if self._cdp.closed:
                 raise KioskError(f"lost the DevTools pipe to the browser: {exc}") from None
-            logger.warning("cannot look at the page: %s", exc)
-            probe = None
+            problem = f"cannot look at the page: {exc}"
         except KioskError as exc:
-            logger.warning("cannot read the page: %s", exc)
-            probe = None
+            problem = f"cannot read the page: {exc}"
+        else:
+            if not probe.shell_rendered:
+                problem = "the app shell is not in the page"
+        if problem is not None:
+            logger.warning("%s", problem)
         self._ready.publish(probe)
+        return problem
 
-    def _renew(self, session: handoff.Session, renew_at: float) -> tuple[handoff.Session, float]:
+    def _renew(self, session: handoff.Session) -> handoff.Session:
         """Replace the session before it expires; keep the old one while renewal fails, and fail once it has expired."""
         settings = self._settings
         try:
@@ -202,21 +217,25 @@ class PageDriver:
             register_secret(fresh.session_id)
             self.install_cookie(fresh)
         except KioskError as exc:
-            if time.time() >= session.expires_at:
+            if session.age() >= session.expires_in:
                 raise KioskError(f"the session expired and could not be renewed: {exc}") from None
             logger.warning("session renewal failed, will retry: %s", exc)
-            return session, renew_at
+            return session
         logger.info("session renewed, valid for %.0f s", fresh.expires_in)
-        return fresh, fresh.minted_at + RENEW_AT_FRACTION * fresh.expires_in
+        return fresh
 
 
-def run(settings: Settings, environ: Mapping[str, str]) -> NoReturn:
-    """Hand a session to a new browser and supervise it. See the module docstring."""
+def run(settings: Settings, environ: Mapping[str, str], hold_stop_requests: Callable[[], None]) -> NoReturn:
+    """Hand a session to a new browser and supervise it. See the module docstring.
+
+    ``hold_stop_requests`` is called before the clean-up: from then on no ``StopRequested`` may be raised.
+    """
     command = build_command(settings, resolve_executable(settings.chromium))
     ready = ReadyFile(settings.ready_file)  # removes the file an earlier run left
     browser: BrowserProcess | None = None
     cdp: CdpClient | None = None
     try:
+        logger.info("waiting for the backend to publish its endpoint and token")
         endpoint, token = handoff.wait_for_handoff(
             settings.endpoint_file, settings.token_file, settings.handoff_timeout
         )
@@ -240,11 +259,14 @@ def run(settings: Settings, environ: Mapping[str, str]) -> NoReturn:
         page.wait_for_shell()
         page.supervise(session)
     finally:
-        ready.retire()
-        if browser is not None:
-            browser.stop(STOP_GRACE)
-        if cdp is not None:
-            cdp.close()
+        hold_stop_requests()
+        try:
+            ready.retire()
+        finally:  # a readiness file that cannot be written must not leave a browser running
+            if browser is not None:
+                browser.stop(STOP_GRACE)
+            if cdp is not None:
+                cdp.close()
 
 
 def main(environ: Mapping[str, str] | None = None) -> int:
@@ -252,15 +274,17 @@ def main(environ: Mapping[str, str] | None = None) -> int:
     configure_logging()
     environment = os.environ if environ is None else environ
 
-    def request_stop(_signal: int, _frame: FrameType | None) -> NoReturn:
-        # One request is enough; a second signal must not interrupt the cleanup the first one started.
+    def hold_stop_requests() -> None:
         signal.signal(signal.SIGTERM, signal.SIG_IGN)
         signal.signal(signal.SIGINT, signal.SIG_IGN)
+
+    def request_stop(_signal: int, _frame: FrameType | None) -> NoReturn:
+        hold_stop_requests()  # one request is enough; a second signal must not interrupt the clean-up it starts
         raise StopRequested
 
     previous = {number: signal.signal(number, request_stop) for number in (signal.SIGTERM, signal.SIGINT)}
     try:
-        run(load_settings(environment), environment)
+        run(load_settings(environment), environment, hold_stop_requests)
     except StopRequested:
         logger.info("asked to stop")
         return EXIT_OK

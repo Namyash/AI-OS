@@ -51,12 +51,12 @@ Output: one JSON object per line on stdout: `{"event": "step", "name": "...", "s
 ## Safety rules (each gets a test)
 
 1. The target must be an existing whole **block device**, never a partition, never a mapper device.
-2. Refuse when the target is, contains, or backs the **live medium** (`/run/live/medium`) or any mounted filesystem, or holds an active swap or mapping.
+2. Refuse when the target is, contains, or backs the **live medium** (`/run/live/medium`) or any mounted filesystem, or holds an active swap or mapping. A mount is matched by its device number and by the device in its source column (btrfs reports a number of its own).
 3. `confirm_wipe` must be `true`; the target is named explicitly (by id or path); there is no "auto-select a disk".
 4. Minimum size 16 GiB.
 5. Partition table, filesystems and LUKS header are verified after creation (`sfdisk`/`lsblk`/`cryptsetup luksDump` show GPT, the expected partitions, LUKS2, argon2id) before anything is copied.
 6. The passphrase reaches `cryptsetup` only on its standard input (`--key-file=-`), never argv or environment. Minimum 12 characters, rejected if it is only one repeated character. A second keyslot holds a random 256-bit **recovery key** (shown once, written to `recovery_key_file`).
-7. On any failure: unmount everything, close the mapping, report; never leave a mapping open or a target mounted.
+7. On any failure: unmount everything, close the mapping, report; never leave a mapping open or a target mounted. A stop request is a failure like any other: the running tool is ended first, with everything it started, and further stop requests do not cut the rollback short. So is losing the reader of the progress events: nobody could be shown the recovery key.
 8. Everything runs as separate steps through one command runner so tests can replace it; no shell string interpolation of plan values.
 
 ## What the engine configures on the target

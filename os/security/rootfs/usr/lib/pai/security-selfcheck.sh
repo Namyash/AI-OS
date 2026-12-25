@@ -71,7 +71,7 @@ BACKEND_UNIT=pai-backend.service
 
 # How long to wait for the backend after boot. The unit is "active" as soon as python3 is executed, but the service
 # then imports its libraries, migrates its database, binds the port and finally publishes the token, which under
-# emulation takes a while. A backend still not answering after this is a failure. Well inside the 300 s that
+# emulation takes a while. A backend still not answering after this is a failure. Well inside what
 # pai-selfcheck.service allows for the whole run. Test-only override: PAI_SELFCHECK_READY_TIMEOUT (whole seconds).
 BACKEND_READY_TIMEOUT=${PAI_SELFCHECK_READY_TIMEOUT:-120}
 
@@ -79,13 +79,13 @@ BACKEND_READY_TIMEOUT=${PAI_SELFCHECK_READY_TIMEOUT:-120}
 # as, which browser it starts and where it publishes its readiness file are read from the running system (the unit,
 # and the kiosk's own settings loader), never written down here. The unit starts after the backend and then needs the
 # launcher to fetch a session, Chromium to start and the shell to render, which under software emulation takes
-# minutes; the launcher's own bounds add up to four (60 s for the backend files, 60 s for the browser, 120 s for the
+# minutes; the launcher's own bounds add up to nine (60 s for the backend files, 240 s for the browser, 240 s for the
 # page), so the default allows one full attempt with margin. One budget, counted from when the wait starts, covers
 # both "Chromium is running" and "the shell reported ready". Well inside what pai-selfcheck.service allows for the
 # whole run (TimeoutStartSec= there covers this and the backend wait). Test-only override: PAI_SELFCHECK_KIOSK_TIMEOUT
 # (whole seconds).
 KIOSK_UNIT=pai-kiosk.service
-KIOSK_READY_TIMEOUT=${PAI_SELFCHECK_KIOSK_TIMEOUT:-300}
+KIOSK_READY_TIMEOUT=${PAI_SELFCHECK_KIOSK_TIMEOUT:-600}
 
 # What the readiness file's status line starts with when the page is talking to the backend: the label of the
 # frontend's status bar (frontend/src/components/StatusBar.tsx). kiosk/readiness.py carries no machine-readable
@@ -904,14 +904,30 @@ check_modules_blocked() {
     echo "blocked and not loaded: ${modules[*]}"
 }
 
+# sysctl_path <key>: where the setting is below /proc/sys. Dots separate the parts of a key unless it is written with slashes.
+sysctl_path() {
+    if [[ $1 == */* ]]; then echo "$1"; else echo "${1//./\/}"; fi
+}
+
+is_pattern() { [[ $1 == *[\*\?\[]* ]]; }
+
+# Every setting configured under sysctl.d has its configured value in the running kernel. A key may be a pattern
+# (net.ipv4.conf.*.accept_redirects): it stands for every setting it matches that has no line of its own, which is how
+# systemd-sysctl applies it, so each network interface is looked at, not only the one name the file spells out.
 check_sysctl_live() {
-    local line key live path optional
-    local -A expected=() is_optional=()
-    local -a keys=() failures=() words=()
+    local line key live path optional covered=0
+    local -A expected=() is_optional=() own_line=()
+    local -a keys=() failures=() words=() paths=()
     load_config_lines "$SYSCTL_DIR" || return 1
     for line in "${CONFIG_LINES[@]}"; do
         line=${line%%#*}
-        [[ $line == *=* ]] || continue
+        if [[ $line != *=* ]]; then
+            read -r key <<<"$line" || true
+            if [[ $key == -?* ]]; then # "-key" without a value takes that setting out of what patterns cover
+                own_line[$(sysctl_path "${key#-}")]=1
+            fi
+            continue
+        fi
         read -r key <<<"${line%%=*}" || true
         read -r -a words <<<"${line#*=}" || true
         if [ -z "$key" ] || [[ $key == \;* ]]; then
@@ -931,28 +947,39 @@ check_sysctl_live() {
         return 1
     fi
     for key in "${keys[@]}"; do
-        if [[ $key == *[\*\?\[]* ]]; then
-            failures+=("$key: wildcard keys are not supported by this check")
-            continue
-        fi
-        if [[ $key == */* ]]; then path="$PROC_DIR/sys/$key"; else path="$PROC_DIR/sys/${key//./\/}"; fi
-        if ! { live=$(<"$path"); } 2>/dev/null; then
-            if [ "${is_optional[$key]}" -eq 0 ]; then
-                failures+=("$key: not readable at /proc/sys")
+        is_pattern "$key" || own_line[$(sysctl_path "$key")]=1
+    done
+    for key in "${keys[@]}"; do
+        paths=("$(sysctl_path "$key")")
+        if is_pattern "$key"; then
+            mapfile -t paths < <(cd "$PROC_DIR/sys" 2>/dev/null && compgen -G "${paths[0]}" | sort)
+            if [ "${#paths[@]}" -eq 0 ] && [ "${is_optional[$key]}" -eq 0 ]; then
+                failures+=("$key: matches nothing in /proc/sys, so there is nothing to verify")
             fi
-            continue
         fi
-        read -r -a words <<<"$live" || true
-        live="${words[*]:-}" # /proc/sys separates multi-value settings with tabs; sysctl.d uses spaces
-        if [ "$live" != "${expected[$key]}" ]; then
-            failures+=("$key: configured '${expected[$key]}', live '$live'")
-        fi
+        for path in ${paths[@]+"${paths[@]}"}; do
+            if is_pattern "$key"; then
+                [ -z "${own_line[$path]+set}" ] || continue
+                covered=$((covered + 1))
+            fi
+            if ! { live=$(<"$PROC_DIR/sys/$path"); } 2>/dev/null; then
+                if [ "${is_optional[$key]}" -eq 0 ]; then
+                    failures+=("${path//\//.}: not readable at /proc/sys")
+                fi
+                continue
+            fi
+            read -r -a words <<<"$live" || true
+            live="${words[*]:-}" # /proc/sys separates multi-value settings with tabs; sysctl.d uses spaces
+            if [ "$live" != "${expected[$key]}" ]; then
+                failures+=("${path//\//.}: configured '${expected[$key]}', live '$live'")
+            fi
+        done
     done
     if [ "${#failures[@]}" -gt 0 ]; then
         join_details "${failures[@]}"
         return 1
     fi
-    echo "${#keys[@]} settings match the live kernel"
+    echo "${#keys[@]} settings match the live kernel; the patterns among them cover $covered more"
 }
 
 check_no_external_listeners() {

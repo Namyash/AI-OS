@@ -18,7 +18,10 @@ export function FinishStep({ client, state, refresh }: FinishStepProps) {
 
   return (
     <section aria-labelledby={headingId} className="install-step">
-      <StepHeading id={headingId}>{keyIsPending ? 'Installed. Keep the recovery key.' : 'Installed'}</StepHeading>
+      {/* The key makes the second page's heading a new one, so it takes focus: the button that had it is gone. */}
+      <StepHeading key={state.recovery_key} id={headingId}>
+        {keyIsPending ? 'Installed. Keep the recovery key.' : 'Installed'}
+      </StepHeading>
       {keyIsPending ? <RecoveryKeyPanel client={client} refresh={refresh} /> : <RestartPanel client={client} />}
     </section>
   );

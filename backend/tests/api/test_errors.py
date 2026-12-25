@@ -132,7 +132,7 @@ def test_framework_http_errors_keep_their_status_but_not_their_detail(
 def test_database_failure_in_health_is_a_503_that_hides_the_database_path(
     client: TestClient, auth: dict[str, str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    def refuse(_path: object) -> sqlite3.Connection:
+    def refuse(_path: object, **_options: bool) -> sqlite3.Connection:
         raise sqlite3.OperationalError("unable to open database file /secret/location/pai.sqlite3")
 
     monkeypatch.setattr("backend.api.health.migrate.connect", refuse)

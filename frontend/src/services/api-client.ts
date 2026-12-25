@@ -16,6 +16,8 @@ export interface ApiClientOptions {
 export interface RequestOptions {
   /** Cancels the request; the call then rejects with an `aborted` ApiError. */
   signal?: AbortSignal;
+  /** How long to wait for the reply, for a route that may take longer than the client's own limit. */
+  timeoutMs?: number;
 }
 
 interface BackendFailure {
@@ -158,7 +160,7 @@ export class ApiClient {
     path: string,
     body: unknown,
     guard: (value: unknown) => value is T,
-    { signal }: RequestOptions,
+    { signal, timeoutMs = this.#timeoutMs }: RequestOptions,
   ): Promise<T> {
     const url = resolveSameOrigin(path);
     if (signal?.aborted) {
@@ -170,7 +172,7 @@ export class ApiClient {
     const timer = setTimeout(() => {
       timedOut = true;
       request.abort();
-    }, this.#timeoutMs);
+    }, timeoutMs);
     const abortWithCaller = () => request.abort();
     signal?.addEventListener('abort', abortWithCaller, { once: true });
 

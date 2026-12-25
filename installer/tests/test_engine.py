@@ -96,6 +96,8 @@ EXPECTED_COMMANDS = [
         "apt-get",
         "--yes",
         "--quiet",
+        "--option",
+        "Dpkg::Use-Pty=0",
         "purge",
         "live-boot",
         "live-boot-doc",
@@ -393,7 +395,103 @@ def test_an_interrupt_rolls_back_reports_and_propagates() -> None:
     with pytest.raises(KeyboardInterrupt):
         run.run()
     assert system.mappings == {} and system.mounted_paths() == [] and RECOVERY_FILE not in system.secret_files
-    assert run.result["ok"] is False and "step copy-system failed" in run.result["error"]
+    assert run.result["ok"] is False and run.result["error"] == "step copy-system failed: stopped by signal 15"
+
+
+def test_a_second_stop_request_cannot_cut_the_roll_back_short() -> None:
+    """Stopping a service sends more than one signal. The engine asks its caller to hold them back before it undoes
+    anything, so an interrupt that would have hit the first ``umount`` never comes."""
+    system = FakeSystem.live_machine()
+    system.raise_on("rsync", error=KeyboardInterrupt("signal 15"))
+    held: list[bool] = []
+    original = system.run
+
+    def run_with_a_second_signal_waiting(argv, **kwargs):
+        if argv[0] == "umount" and not held:
+            raise KeyboardInterrupt("signal 15")
+        return original(argv, **kwargs)
+
+    system.run = run_with_a_second_signal_waiting  # type: ignore[method-assign]
+    run = scenario(system, hold_interrupts=lambda: held.append(True))
+    with pytest.raises(KeyboardInterrupt):
+        run.run()
+    assert held == [True]
+    assert system.mappings == {} and system.mounted_paths() == [] and RECOVERY_FILE not in system.secret_files
+
+
+def test_stop_requests_are_held_back_for_an_ordinary_failure_too() -> None:
+    held: list[bool] = []
+    system = FakeSystem.live_machine()
+    system.fail_on("mkfs.vfat")
+    assert scenario(system, hold_interrupts=lambda: held.append(True)).run() is False
+    assert held == [True]
+
+
+def test_a_successful_run_leaves_stop_requests_alone() -> None:
+    held: list[bool] = []
+    assert scenario(hold_interrupts=lambda: held.append(True)).run() is True
+    assert held == []
+
+
+class ReaderLeavesAt(io.StringIO):
+    """Standard output whose reader goes away when it is sent the given text (the install helper was stopped)."""
+
+    def __init__(self, marker: str) -> None:
+        super().__init__()
+        self.marker, self.gone = marker, False
+
+    def write(self, text: str) -> int:
+        self.gone = self.gone or self.marker in text
+        if self.gone:
+            raise BrokenPipeError(32, "Broken pipe")
+        return super().write(text)
+
+
+ALL_STEPS = [step.name for step in scenario().engine.steps()]
+
+
+@pytest.mark.parametrize("step", ALL_STEPS)
+def test_a_reader_that_goes_away_stops_the_run_and_everything_is_still_released(step: str) -> None:
+    system = FakeSystem.live_machine()
+    out = ReaderLeavesAt(f'"event":"step","name":"{step}"')
+    run = scenario(system, out=out)
+    assert run.run() is False, "a run nobody watches must not go on: nobody could be shown the recovery key"
+    assert system.mappings == {}, "the encrypted volume was left open"
+    assert system.mounted_paths() == []
+    if step == "after":  # the installation was complete: the key opens the disk that was made
+        assert RECOVERY_FILE in system.secret_files
+    else:
+        assert RECOVERY_FILE not in system.secret_files
+
+
+@pytest.mark.parametrize("state", ["failed", "start", "done"])
+def test_a_reader_that_goes_away_while_a_failure_is_reported_does_not_stop_the_roll_back(state: str) -> None:
+    name = "copy-system" if state == "failed" else "rollback"
+    system = FakeSystem.live_machine()
+    system.fail_on("rsync")
+    out = ReaderLeavesAt(f'"name":"{name}","state":"{state}"')
+    assert scenario(system, out=out).run() is False
+    assert out.gone, "the reader never left: this tested nothing"
+    assert system.mappings == {} and system.mounted_paths() == [] and RECOVERY_FILE not in system.secret_files
+
+
+def test_a_reader_that_goes_away_during_an_incomplete_roll_back_changes_nothing_about_it() -> None:
+    system = FakeSystem.live_machine()
+    system.fail_on("cryptsetup", "close")
+    system.fail_on("rsync")
+    out = ReaderLeavesAt('"name":"rollback","state":"failed"')
+    assert scenario(system, out=out).run() is False
+    assert out.gone and system.mounted_paths() == [], "what can be released is released"
+
+
+def test_a_reader_that_goes_away_before_the_last_word_does_not_undo_a_finished_installation() -> None:
+    class DeafToTheResult(io.StringIO):
+        def write(self, text: str) -> int:
+            if '"event":"result"' in text:
+                raise BrokenPipeError(32, "Broken pipe")
+            return super().write(text)
+
+    assert scenario(out=DeafToTheResult()).run() is True
 
 
 def test_an_unexpected_exception_is_a_failed_result_not_a_crash() -> None:
@@ -403,6 +501,32 @@ def test_an_unexpected_exception_is_a_failed_result_not_a_crash() -> None:
     assert run.run() is False
     assert "RuntimeError" in run.result["error"] and PASSPHRASE not in run.out.getvalue()
     assert system.mappings == {} and system.mounted_paths() == []
+
+
+def test_a_recovery_key_file_that_cannot_be_removed_is_reported() -> None:
+    class Stubborn(FakeSystem):
+        def remove_file(self, path: str) -> None:
+            raise PermissionError(13, "Permission denied", path)
+
+    system = Stubborn.live_machine()
+    system.fail_on("mkfs.vfat")
+    run = scenario(system)
+    assert run.run() is False
+    assert "could not remove the recovery key file" in run.result["error"] and ("rollback", "failed") in run.steps
+
+
+def test_a_run_that_fails_before_its_first_step_says_so_without_naming_a_step() -> None:
+    run = scenario()
+    run.engine.steps = lambda: (_ for _ in ()).throw(RuntimeError("no steps"))  # type: ignore[method-assign]
+    assert run.run() is False
+    assert run.result["error"] == "RuntimeError: no steps"
+
+
+def test_an_error_without_a_text_is_named_by_its_kind() -> None:
+    system = FakeSystem.live_machine()
+    system.raise_on("mkfs.vfat", error=MemoryError())
+    run = scenario(system)
+    assert run.run() is False and run.result["error"] == "step mkfs failed: MemoryError"
 
 
 def test_the_engine_refuses_a_plan_without_its_passphrase() -> None:

@@ -24,8 +24,12 @@ printf '%s' "$PASSPHRASE" | python3 -m installer --plan plan.json     # with "pa
 * With `"passphrase_source": "stdin"` the passphrase is all of standard input minus **one** trailing newline (`\n` or
   `\r\n`), at most 514 characters are read. With `"plan"` it is read from the plan file, which then holds a secret: that
   mode is for unattended provisioning only, and the file's permissions are the caller's responsibility.
-* Exit status: **0** only when every step finished and the result was verified; **1** a step failed or a safety rule
-  refused the target (everything acquired was released); **77** not root; **78** invalid plan.
+* Exit status: **0** only when every step finished and the result was verified; **1** a step failed, a safety rule
+  refused the target or the run was told to stop (everything acquired was released); **77** not root; **78** invalid plan.
+* SIGTERM and SIGINT stop it: the running tool is killed with everything it started, the engine waits until all of it is gone
+  (a program that is writing to the disk ends only when the write is done), then the rollback runs. A tool that exceeds its
+  time limit is ended the same way. Further signals are ignored until the rollback is done (stopping a service sends more than
+  one). When nobody reads standard output any more the run ends the same way.
 * A refused plan or target touches nothing: no command runs, no recovery key file is written.
 
 ## Plan reference
@@ -39,9 +43,9 @@ Messages name the field and the rule, never the value (a rejected passphrase is 
 | `target` | yes | an object with **exactly one** of `by_id` (one name under `/dev/disk/by-id`, no slash, no leading dot) or `path` (a normalised absolute path under `/dev`) |
 | `confirm_wipe` | yes | the JSON literal `true`; anything else (`"true"`, `1`, `false`, null) is refused |
 | `hostname` | yes | one RFC 1123 label: 1 to 63 lowercase letters, digits, hyphens, not starting or ending with `-` |
-| `username` | yes | `[a-z][a-z0-9_-]{0,31}`, not `root` |
+| `username` | yes | `[a-z][a-z0-9_-]{0,31}`, not `root`. Whether the image already has an account or a group of that name is the `check-account` step |
 | `passphrase_source` | yes | `"stdin"` or `"plan"` |
-| `passphrase` | with `plan` only | 12 to 512 characters, not one character repeated, no control characters; **forbidden** with `stdin` |
+| `passphrase` | with `plan` only | 12 to 512 characters, not one character repeated, unaccented letters, digits, spaces and symbols only (printable ASCII: the unlock prompt appears with the kernel's US key map, so nothing else can be typed there); **forbidden** with `stdin` |
 | `recovery_key_file` | yes | a normalised absolute file path, not under `/dev`, `/proc`, `/sys`; must not exist yet |
 | `kdf` | no | `{"memory_kib": null or 32..4194304, "iter_time_ms": null or 1..600000}`; `null` or absent leaves cryptsetup's benchmarked default; `luksDump` must still show argon2id |
 | `extra_kernel_args` | no | default `""`; printable ASCII words, at most 256 characters and 32 words, none of `" ' \ ` $` |
@@ -50,7 +54,7 @@ Messages name the field and the rule, never the value (a rejected passphrase is 
 ## Events
 
 ```json
-{"event":"plan","steps":["resolve-target","find-source","prepare-recovery-key","wipe", "..."]}
+{"event":"plan","steps":["resolve-target","find-source","check-account","prepare-recovery-key","wipe", "..."]}
 {"event":"step","name":"luks-format","state":"start","detail":""}
 {"event":"step","name":"luks-format","state":"done","detail":"LUKS2 container created on /dev/sda4"}
 {"event":"step","name":"mount","state":"failed","detail":"mount failed (exit 32): ..."}
@@ -59,7 +63,7 @@ Messages name the field and the rule, never the value (a rejected passphrase is 
 ```
 
 The first event is `plan`: the names of every step, in the order they will run, so a front end can show progress without carrying its
-own copy of the list (`rollback` is not in it: it only appears after a failure). Steps, in order: `resolve-target`, `find-source`, `prepare-recovery-key` (these three change nothing), `wipe`, `partition`,
+own copy of the list (`rollback` is not in it: it only appears after a failure). Steps, in order: `resolve-target`, `find-source`, `check-account`, `prepare-recovery-key` (these four change nothing on a disk), `wipe`, `partition`,
 `verify-layout`, `luks-format`, `luks-recovery-key`, `luks-verify`, `luks-open`, `mkfs`, `identify-filesystems`, `mount`,
 `copy-system`, `configure-files`, `chroot-mounts`, `remove-live-session`, `accounts`, `machine-id`, `initramfs`,
 `bootloader`, `verify-installation`, `close`, `after`. After a failure a `rollback` step is reported (`done`, or `failed`
@@ -80,12 +84,12 @@ that was tested and the helper adds no way to run anything else.
 | `helper/protocol.py` | The wire protocol: operations (`state`, `disks`, `start`, `recovery-key`, `acknowledge`, `reboot`), strict per-operation fields, one answer line, never raises, never logs a request body. |
 | `helper/job.py` | The one installation: phase (`idle`, `running`, `succeeded`, `failed`), progress from the engine's events, the plan (validated with `installer.plan`, so the rules for names and passphrases live in one place), the extra confirmations (typed disk name, size as shown), the recovery key's lifetime. |
 | `helper/disks.py` | Whole disks from `/sys/block`, each judged by `installer.target.resolve_target`: the wizard offers exactly what the engine would accept. |
-| `helper/server.py` | systemd socket activation (`LISTEN_FDS`), the caller's uid from `SO_PEERCRED`, a 5 s deadline and a 16 KiB limit per connection, one connection at a time. |
+| `helper/server.py` | systemd socket activation (`LISTEN_FDS`), the caller's uid from `SO_PEERCRED`, a 5 s deadline for the whole request and a 16 KiB limit per connection, one connection at a time. |
 | `helper/cli.py`, `helper/errors.py` | Start-up (root only; 77 not root, 78 bad arguments or not socket-activated) and the error vocabulary (`bad-request`, `refused` with a `reason`, `wrong-phase`, `unavailable`, `internal`). |
 
 What it refuses on `start`, before anything is written: a disk the engine's safety rules refuse; a `confirm_name` that is not the disk's name; a
-`size_bytes` that is not the disk's size now (the list changed since the user looked); an invalid account name, computer name or passphrase; and any
-second start after a success (a failed run may be started again). The plan it writes has no secret in it (`passphrase_source: "stdin"`,
+`size_bytes` that is not the disk's size now (the list changed since the user looked); an invalid account name, computer name or passphrase; an account
+name the image already uses; and any second start after a success (a failed run may be started again). The plan it writes has no secret in it (`passphrase_source: "stdin"`,
 `after: "none"`, default key derivation) and is mode 0600; the recovery key is the file the engine writes and is readable through `recovery-key`
 until `acknowledge` deletes it, and `reboot` is refused before that.
 
@@ -97,8 +101,8 @@ scripted events; the Linux-only ones use a real Unix socket and the kernel's `SO
 
 | Rule of the design | In code | Test |
 |---|---|---|
-| 1. Whole block device, never a partition or a mapper device | `target.resolve_target`: the path must resolve to a node directly under `/dev` that is a block device; `/sys/block/<name>` must exist (partitions are not listed there); `dm-*`, `dm/` and `md/` devices are refused; read-only disks are refused | `test_target.py`, 23 refusal scenarios, each also run through the engine |
-| 2. Not the live medium, nothing mounted, no swap, no mapping | The disk's device numbers, its partitions' and everything stacked on them (`holders/`, recursively) are compared with `/proc/self/mountinfo` and `/proc/swaps`. The live medium is *discovered*: any mount under `/run/live` or `/lib/live/mount` backed by the disk's tree is `live-medium`; no device name is known to the code | same file, including a medium on `nvme0n1p3` and one with no partition table |
+| 1. Whole block device, never a partition or a mapper device | `target.resolve_target`: the path must resolve to a node directly under `/dev` that is a block device; `/sys/block/<name>` must exist (partitions are not listed there); `dm-*`, `dm/` and `md/` devices are refused; read-only disks are refused | `test_target.py`, 25 refusal scenarios, each also run through the engine |
+| 2. Not the live medium, nothing mounted, no swap, no mapping | The disk's device numbers, its partitions' and everything stacked on them (`holders/`, recursively) are compared with `/proc/self/mountinfo` and `/proc/swaps`; a mount also counts by the device in its source column, because btrfs shows a number of its own. The live medium is *discovered*: any mount under `/run/live` or `/lib/live/mount` backed by the disk's tree is `live-medium`; no device name is known to the code | same file, including a medium on `nvme0n1p3`, one with no partition table and one with btrfs |
 | 3. `confirm_wipe` true, target named explicitly | `plan.py`; `TargetSpec` has no "auto" form; an empty target is `not-found` | `test_plan.py`, `test_target.py` |
 | 4. At least 16 GiB | `MIN_TARGET_BYTES`, read from `/sys/block/<name>/size` | boundary tests at 16 GiB and one sector less |
 | 5. Verify before copying | `verify_layout` (`sfdisk --json` against the design: GPT, 4 partitions, types, sizes, 1 MiB alignment, the rest for LUKS) and `verify_luks` (`luksDump --dump-json-metadata`: LUKS2, exactly 2 keyslots, all argon2id) run before the volume is opened; `verify-installation` (every `/etc/shadow` entry locked, the user exists and is in no administrative group, no live remnants, the boot loaders present) runs before closing | `test_steps_*.py`, `test_engine.py` |
@@ -127,7 +131,8 @@ chroot and the installed initramfs agree on the name.
 * **In the chroot** (bind mounts of `/dev`, `/sys`, `/run`, `proc`, each `--make-rslave` so unmounting cannot reach the
   live system; always released): the live user is deleted (name read from live-config's configuration, default `user`);
   installed `live-boot*`, `live-config*`, `live-tools` packages are purged (only those `dpkg-query` reports installed,
-  including `config-files`); `/etc/live`, `/lib/live/config`, `/lib/live/boot`, `/var/lib/live`, `/etc/sudoers.d/live`
+  including `config-files`; `apt-get` may not give `dpkg` a terminal, and so a session, of its own, or `dpkg` could go on
+  after it); `/etc/live`, `/lib/live/config`, `/lib/live/boot`, `/var/lib/live`, `/etc/sudoers.d/live`
   and getty drop-ins that contain `autologin` are removed; root is locked; the primary user is created with a locked
   password and no group but its own; `/etc/machine-id` is emptied; `update-initramfs -u -k all`; `grub-install` for
   `i386-pc` (to the disk) and `x86_64-efi --removable --no-nvram`; `update-grub`.
@@ -135,7 +140,7 @@ chroot and the installed initramfs agree on the name.
 ## Testing
 
 ```
-./.venv/Scripts/python.exe -m pytest -q installer          # unit tests, no root, any OS (3 tests are POSIX-only)
+./.venv/Scripts/python.exe -m pytest -q installer          # unit tests, no root, any OS (a few need Linux or Debian)
 ./.venv/Scripts/ruff.exe check installer && ./.venv/Scripts/ruff.exe format --check installer
 bash installer/tests/integration/run.sh                    # real tools in a privileged container (Docker, network)
 ```
@@ -147,6 +152,11 @@ keyslots that check the exact stdin bytes, mappings that cannot close while moun
 (`assert_no_leaks`): the passphrase and the recovery key, in either spelling, are in no argv, no environment value, no event,
 no log line and no error text, and the passphrase is on the standard input of exactly the three `cryptsetup` commands that
 need it.
+
+Three files use real processes instead, because the fake cannot show what happens to a program that is stopped:
+`test_runner.py` (a tool, its children and children with a session of their own are gone when the call returns),
+`test_stop_signals.py` (the engine gets the signals a service manager sends, twice) and `test_package_tools.py` (the purge with
+Debian's own `apt-get` and `dpkg`, on a package database in a temporary directory, as an ordinary user).
 
 ### Integration test (`installer/tests/integration/run.sh`)
 
@@ -177,12 +187,13 @@ oldest first, a failed release stopping the rest or not retried, an undo registe
 wrongly removed), step order, verification steps, accounts, `discard`/keyfile, copy flags. 100 were caught; 2 of those only on
 Linux, because the tests of a real file's mode and exclusivity are POSIX-only (a 102nd, the key file's parent directory mode, was
 added afterwards and is also caught on Linux only). The one survivor is equivalent: registering the ESP's unmount after its `mount` changes nothing, because the unmount of the root
-filesystem it sits under is recursive and releases it anyway.
+filesystem it sits under is recursive and releases it anyway. Every fix of the review of 2026-12-24 was proved the same way.
 
 ## What is and is not verified
 
-Verified: the unit tests above (386 pass, 3 POSIX-only skipped on Windows; 389 pass on Debian 13's Python 3.13 as a non-root
-user); the real-tools run above on cryptsetup 2.7.5, util-linux 2.41.5 and rsync 3.5.0 in `debian:trixie-slim`.
+Verified: the unit tests above (the numbers of the last run are in [DEVELOPMENT_STATUS](../../DEVELOPMENT_STATUS.md)); the
+real-tools run above (42 checks) on cryptsetup 2.7.5, util-linux 2.41.5 and rsync 3.5.0 in `debian:trixie-slim`; and, under
+systemd 257, the three files with real processes inside the sandbox of each of the two units that run the engine.
 
 **Not verified, by design: the chroot, initramfs and GRUB steps** (`configure.mount_chroot_binds`, `remove_live_session`,
 `create_accounts`, `reset_machine_id`, `boot.build_initramfs`, `boot.install_bootloader`, and `verify-installation` on a real
@@ -205,8 +216,8 @@ does not boot. Specific things that test must confirm: that `update-initramfs -u
 * A failed run leaves the target disk partly formatted (it was being destroyed); only the *session's* resources (mounts,
   mapping, the recovery key file) are released. Re-running with the same plan starts over.
 * A plan with `"passphrase_source": "plan"` leaves the passphrase in a file the installer neither wipes nor protects.
-* Nothing checks that `username` is free in the copied system before the copy; `useradd` fails the step later and the run
-  rolls back.
+* The units give the engine no `CAP_KILL` and hide the processes of other accounts from it, so it could not end a program that
+  a tool runs under another account. None was seen: during a purge `apt-get`, `dpkg` and the scripts all run as root.
 * The recovery key is shown through its file only; wiping `/run/pai-install` (a tmpfs) is the caller's job after it was shown (the install helper deletes it when the user confirms).
 * The log (stderr) records every command's argv, which never holds a secret by construction; command output is not logged
   except in failure messages (redacted, last 800 characters).

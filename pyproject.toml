@@ -23,6 +23,7 @@ testpaths = ["backend/tests", "kiosk/tests", "installer/tests", "tests"]
 addopts = "--import-mode=importlib -ra -m 'not e2e'"
 markers = [
     "e2e: boots the built ISO under QEMU in a container; slow, needs Docker and dist/*.iso (run with -m e2e)",
+    "root: needs root, for example to give a file another owner; skipped otherwise (scripts/test/run-offline.sh runs these too)",
 ]
 
 [tool.ruff]

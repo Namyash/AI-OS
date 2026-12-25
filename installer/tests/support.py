@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import io
 import json
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
@@ -72,11 +73,18 @@ class Scenario:
         return self.events[-1]
 
 
-def scenario(system: FakeSystem | None = None, plan: Plan | None = None, **plan_overrides: Any) -> Scenario:
+def scenario(
+    system: FakeSystem | None = None,
+    plan: Plan | None = None,
+    *,
+    out: io.StringIO | None = None,
+    hold_interrupts: Callable[[], None] = lambda: None,
+    **plan_overrides: Any,
+) -> Scenario:
     system = system or FakeSystem.live_machine()
     plan = plan or make_plan(**plan_overrides)
-    out = io.StringIO()
-    engine = Engine(plan, system, system, EventSink(out), random_bytes=fixed_random)
+    out = io.StringIO() if out is None else out
+    engine = Engine(plan, system, system, EventSink(out), random_bytes=fixed_random, hold_interrupts=hold_interrupts)
     return Scenario(system, plan, out, engine)
 
 

@@ -32,7 +32,7 @@ LIVE_SHADOW = (
     "daemon:*:19000:0:99999:7:::\n"
     "user:$6$live$livelivelive:19000:0:99999:7:::\n"
 )
-LIVE_GROUP = "root:x:0:\nsudo:x:27:user\nuser:x:1000:\n"
+LIVE_GROUP = "root:x:0:\nsudo:x:27:user\nstaff:x:50:\nuser:x:1000:\n"
 
 
 @dataclass
@@ -217,6 +217,9 @@ class FakeSystem:
             return self.files[path]
         if path in self.secret_files:
             return self.secret_files[path][0]
+        for layer, tree in self.source_trees.items():  # a mounted squashfs layer can be read like any directory
+            if path.startswith(f"{layer}/") and path[len(layer) :] in tree:
+                return tree[path[len(layer) :]]
         raise FileNotFoundError(path)
 
     def listdir(self, path: str) -> list[str]:
@@ -520,6 +523,8 @@ class FakeSystem:
         name = inner[-1]
         if name in self._users(root):
             return CommandResult(9, "", f"useradd: user '{name}' already exists")
+        if any(line.split(":")[0] == name for line in self.files[f"{root}/etc/group"].splitlines()):
+            return CommandResult(9, "", f"useradd: group {name} exists - if you want to add this user, use -g.")
         self.files[f"{root}/etc/passwd"] += f"{name}:x:1001:1001::/home/{name}:/bin/bash\n"
         self.files[f"{root}/etc/shadow"] += f"{name}:!:19000:0:99999:7:::\n"
         self.files[f"{root}/etc/group"] += f"{name}:x:1001:\n"
@@ -535,8 +540,9 @@ class FakeSystem:
         return CommandResult(0 if lines else 1, "".join(lines))
 
     def _chroot_apt_get(self, root: str, inner: list[str]) -> CommandResult:
-        assert inner[1:4] == ["--yes", "--quiet", "purge"]
-        for package in inner[4:]:
+        verb = inner.index("purge")
+        assert {"--yes", "--quiet"} <= set(inner[1:verb]), "it must neither ask nor draw progress bars"
+        for package in inner[verb + 1 :]:
             if package not in self.installed_packages:
                 return CommandResult(100, "", f"E: Unable to locate package {package}")
             del self.installed_packages[package]

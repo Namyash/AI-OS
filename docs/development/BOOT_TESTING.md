@@ -26,9 +26,8 @@ python -m pytest tests/end_to_end                     # fast tests only; the boo
 The boot test **skips**, with the reason in the summary, when Docker is not reachable or no ISO is found. The first run
 builds the QEMU image once (it downloads Debian packages, so it needs network access; about two minutes); later runs reuse it
 because the image tag is derived from the Dockerfile's content. On the development machine (Windows 11, Docker Desktop, no KVM)
-a boot of the image took roughly two minutes from `docker run` to the verdict before the kiosk was added. The self-check now also
-waits for Chromium to start and the page to render (up to `PAI_SELFCHECK_KIOSK_TIMEOUT`, 300 s by default), so expect longer: a
-boot of an image with the kiosk has not been timed yet.
+both boot tests together take about three minutes when nothing else runs. The self-check waits for Chromium to start and the page
+to render (up to `PAI_SELFCHECK_KIOSK_TIMEOUT`, 600 s by default), so on a busy machine expect much longer.
 
 The fast tests need no Docker. `test_selfcheck_script.py` runs the real self-check script under `bash` against a simulated
 machine ([how](#the-simulated-machine)), so it needs a working `bash`. It is about 190 runs of the script; they are started
@@ -59,7 +58,7 @@ All optional.
 | `PAI_BOOT_EXTRA_ARGS` | none | Words appended to the guest's kernel command line, after the harness's own (`boot=live components console=ttyS0 pai.selfcheck=1 panic=-1`). For looking inside a failing image without rebuilding it, e.g. `PAI_BOOT_EXTRA_ARGS="systemd.journald.forward_to_console=1"` makes systemd print the journal on the serial console. Printable ASCII only (no newline, tab or escape), at most 512 characters, runs of spaces become one; anything else is refused with the variable's name and the boot does not start. The words reach QEMU through the `--extra-kernel-args=...` argument of `container_boot.py` (one argument, validated again there) |
 | `PAI_QEMU_CPUS` | `2` | Guest CPUs (a whole number; emulated, they share the container's host threads) |
 | `PAI_SELFCHECK_READY_TIMEOUT` | `120` | Read by the self-check script, not the harness: whole seconds it waits for the backend to finish starting. The simulated runs of the script tests set it to `0`. A value that is not a whole number makes the backend checks fail with that reason |
-| `PAI_SELFCHECK_KIOSK_TIMEOUT` | `300` | Read by the self-check script, not the harness: whole seconds, one budget for everything it waits for about the kiosk (the unit becoming active, Chromium running below it, the readiness file saying ready). The launcher's own bounds add up to 240 s (backend files 60, browser 60, page 120), so the default is one full attempt with margin. The simulated runs of the script tests set it to `0`. A value that is not a whole number makes both kiosk checks fail with that reason. |
+| `PAI_SELFCHECK_KIOSK_TIMEOUT` | `600` | Read by the self-check script, not the harness: whole seconds, one budget for everything it waits for about the kiosk (the unit becoming active, Chromium running below it, the readiness file saying ready). The launcher's own bounds add up to 540 s (backend files 60, browser 240, page 240), so the default is one full attempt with margin. The simulated runs of the script tests set it to `0`. A value that is not a whole number makes both kiosk checks fail with that reason. |
 
 A value that is not a finite number of at least 1 (`abc`, `0`, `-3`, `nan`, `inf`) is rejected with the variable's name, and so
 is a fractional memory or CPU count (`1.9`), which would otherwise be truncated to a different size.
@@ -96,7 +95,7 @@ is a fractional memory or CPU count (`1.9`), which would otherwise be truncated 
    `pai-kiosk.service`, runs `/usr/lib/pai/security-selfcheck.sh` as the unprivileged user `pai-selfcheck` (a member of the
    backend's group, so it can read the bearer token), prints the verdict to the journal and the console, and powers the machine off
    (`SuccessAction=` and `FailureAction=poweroff-force`), whatever the outcome. `TimeoutStartSec=` is 900 s: the script waits up to
-   120 s for the backend and then up to 300 s for the kiosk, and a test keeps the limit above their sum. The account holds exactly
+   120 s for the backend and then up to 600 s for the kiosk, and a test keeps the limit above their sum. The account holds exactly
    three capabilities, each for one check and none of them able to write: `CAP_NET_ADMIN` (listing the firewall),
    `CAP_SYS_PTRACE` (reading other accounts' `/proc/<pid>/environ`) and `CAP_DAC_READ_SEARCH` (reading the root-only
    `/etc/shadow`). It does not run as root: as uid 0 `systemctl` would reach PID 1 over its private socket, which accepts root
@@ -153,7 +152,7 @@ values the script repeats from `os/security/rootfs/etc` are the policy floor of 
 | `live-root` | the script looked at the real `/proc` and `/etc` | The script has a test-only `PAI_SELFCHECK_ROOT` prefix so it can be run against a simulated tree; this check fails whenever it is set, so a simulated run can never report overall success |
 | `nft-default-drop` | in `nft -j list ruleset`: each of `input`, `forward`, `output` has at least one `filter` base chain and every such chain has `policy drop`; **no such chain accepts unconditionally** (a catch-all `accept` rule, also one reached through an unconditional `jump` or `goto`, turns policy drop into accept-everything); and **every base chain `/etc/nftables.conf` declares is loaded** with the hook, type and policy it was declared with | Policy table `REQUIRED_DROP_HOOKS` (the floor) and the shipped `nftables.conf` (read at run time). A hook with no chain at all fails: an empty ruleset must not pass. A rule counts as conditional when it holds a `match`, `limit` or `quota` statement; any other statement before an `accept` still leaves it unconditional. The file is read with a small parser of base-chain declarations (`table`, `chain`, `type ... hook ...; policy ...;`); a file with no base chain fails with "nothing to verify" |
 | `modules-blocked` | every `install <module> /bin/false` (or `/bin/true`) line under `/etc/modprobe.d/*.conf` is really blocked: the module is not in `/proc/modules`, and a `modprobe -n -v` dry run shows modprobe would run that blocking command | The `modprobe.d` files themselves. No such line at all fails: there would be nothing to verify. Only the dry run is ever executed: a real `modprobe` after it would only run `/bin/false`, whose outcome is fixed by the line already proven, and (without `CAP_SYS_MODULE`, which the unit does not have) could not load anything anyway, so the check can never load a module |
-| `sysctl-live` | every `key = value` under `/etc/sysctl.d/*.conf` equals the live value in `/proc/sys` | The `sysctl.d` files (later lines win, as `systemd-sysctl` does; a `-key` prefix means "optional"; whitespace is normalised so `/proc/sys` tabs match config spaces). Does not use the `sysctl` binary. Wildcard keys are not supported and fail loudly |
+| `sysctl-live` | every `key = value` under `/etc/sysctl.d/*.conf` equals the live value in `/proc/sys`; a key with a pattern (`net.ipv4.conf.*.accept_redirects`) is checked for **everything it matches**, so for every network interface | The `sysctl.d` files, read as `systemd-sysctl` reads them: later lines win; a `-key` prefix means "optional"; a pattern does not cover a setting that has a line of its own or that a `-key` line without a value takes out; whitespace is normalised so `/proc/sys` tabs match config spaces. A pattern that matches nothing fails: there would be nothing to verify. Does not use the `sysctl` binary |
 | `no-external-listeners` | no TCP socket in `LISTEN` and no unconnected bound UDP socket on any address other than loopback (`127.0.0.0/8`, `::1`, `::ffff:127.x`), in `/proc/net/tcp`, `tcp6`, `udp`, `udp6`, other than the allow-table entries | Allow-table `LISTEN_ALLOW` in the script, one line and one justification per entry, found by booting the image: UDP 68 and UDP6 546, the DHCP client sockets. An entry covers a socket bound to **one specific address only**: a wildcard bind (`0.0.0.0`, `::`, `::ffff:0.0.0.0`) is never allowed, because the firewall rule that justifies the entry (server replies, source port 67 or 547, from any source address) would then admit traffic from the whole network to it. The detail lists every exception that was used |
 | `units-active` | `nftables.service` and `systemd-networkd.service` are `active` | Policy table `REQUIRED_ACTIVE_UNITS` |
 | `backend-active` | `pai-backend.service` is up and answering: within `PAI_SELFCHECK_READY_TIMEOUT` seconds the unit is `active` (a unit that is `failed` or not installed ends the wait at once), its port accepts a connection and its token file exists and is not empty. A unit with `EnvironmentFile=` fails: the script cannot see what such a file sets | `BACKEND_UNIT`. The address, port and token path come from the backend's own settings loader (`backend.core.config.load_settings`, in `/opt/pai`) fed with the `Environment=` that `systemctl show` reports for the unit, so no default is repeated in the script |
@@ -232,12 +231,13 @@ another service's state through that service's own settings loader needs that co
 
 `tests/end_to_end/fixtures/nft_ruleset_shipped.json` is what real `nft` (v1.1.3) printed after loading the shipped
 `nftables.conf`; one script scenario feeds it, with that file, through the `nft-default-drop` check, so the script's reading of nft's
-JSON is tested against the real thing. If `nftables.conf` changes in a way that changes chains, regenerate it:
+JSON is tested against the real thing. If a rule or a chain of `nftables.conf` changes, regenerate it. The rule for the kiosk's
+account needs that account, so the command creates it:
 
 ```bash
 docker run --rm --cap-add NET_ADMIN -v "$PWD/os/security/rootfs/etc/nftables.conf:/t/nftables.conf:ro" \
-  debian:trixie-slim sh -c 'apt-get update -qq && apt-get install -y -qq nftables >/dev/null && nft -f /t/nftables.conf && nft -j list ruleset' \
-  > tests/end_to_end/fixtures/nft_ruleset_shipped.json
+  debian:trixie-slim sh -c 'apt-get update -qq && apt-get install -y -qq nftables >/dev/null && useradd --system pai-ui && nft -f /t/nftables.conf && nft -j list ruleset' \
+  > ruleset.json && mv ruleset.json tests/end_to_end/fixtures/nft_ruleset_shipped.json
 ```
 
 ### The serial-log fixtures
@@ -252,8 +252,8 @@ the characters before parsing. `serial_one_failure.log` is that excerpt with one
 changed to 15/16, and `serial_no_result.log` is that excerpt cut before the summary; `serial_garbage.log` is boot noise with no
 self-check. **The excerpt is from the boot that printed 12/12.** It was brought up to the 16 checks by hand: the four new check lines
 (in the script's own wording, with plausible numbers), the kiosk unit in the status stream (no getty on tty1), later timestamps (the
-self-check now waits for the kiosk) and the new memory default in the QEMU command line were composed around the captured lines. No
-boot of an image with the kiosk has been captured yet; replace the fixtures with an excerpt of one as soon as there is one. To refresh after a check is added: boot a rebuilt ISO (`python -m pytest -m e2e tests/end_to_end -s`), keep the
+self-check now waits for the kiosk) and the new memory default in the QEMU command line were composed around the captured lines. They
+have not been replaced by an excerpt of a boot with the kiosk yet, of which there have been many since. To refresh after a check is added: boot a rebuilt ISO (`python -m pytest -m e2e tests/end_to_end -s`), keep the
 head of the log, the status noise before the first check line, every `PAI-SELFCHECK` line, and the start of the shutdown, and
 check with `grep -i token` that the only mentions are the script's own wording (a test does this too).
 
@@ -312,10 +312,8 @@ The first findings came from booting the ISO that was in `dist/` when the self-c
 hook applied to a copy of its root filesystem (six checks then). The ISO built after that carried all of it and booted to
 `RESULT|PASS|12/12` through this harness; the serial fixtures of the parser tests come from that boot (see
 [the serial-log fixtures](#the-serial-log-fixtures)). The four checks added with the kiosk (`kiosk-active`, `kiosk-ready`,
-`no-secret-in-process-state`, `no-default-credentials`) and the live-config component that locks the live login have been run
-against the simulated machine only: **no image that has them has been booted yet**, so what the real guest reports for them
-(Chromium's start time under emulation, whether the kiosk's processes are readable with the unit's capabilities, what live-config
-leaves in `/etc/shadow` and `/etc/sudoers.d`) is unknown until it is.
+`no-secret-in-process-state`, `no-default-credentials`) and the live-config component that locks the live login work on the booted
+image too: it reports `RESULT|PASS|16/16`, and an installed system 18/18.
 
 - **`no-external-listeners` failed because of systemd-resolved's LLMNR responder (fixed in the image).** `systemd-resolved`
   listened on `0.0.0.0:5355` and `[::]:5355` (TCP and UDP) although `20-wired.network` sets `LLMNR=no` per link: the global
@@ -334,10 +332,11 @@ leaves in `/etc/shadow` and `/etc/sudoers.d`) is unknown until it is.
 - **No hardware acceleration, no hypervisor.** It cannot show how the image behaves under VMware or VirtualBox (VMware
   Tools, `vboxsf` for real, clipboard and drag-and-drop, display, vTPM). Manual validation on both is still required
   before any release claim (R1, milestone M1.6).
-- **The bootloader is bypassed.** The kernel and initrd are loaded straight from the ISO with `-kernel`/`-initrd`, so
-  ISOLINUX, GRUB, the EFI image, isohybrid layout and the kernel arguments in the bootloader configuration are **not**
-  exercised. The kernel arguments in a boot test are the harness's, not the image's (a test only keeps the build's
-  `--bootappend-live` words and the harness's in step). Secure Boot and UEFI are not covered.
+- **The self-check run bypasses the boot loader.** The kernel and initrd are loaded straight from the ISO with
+  `-kernel`/`-initrd`, with the harness's kernel arguments, not the image's (a test only keeps the build's
+  `--bootappend-live` words and the harness's in step). `test_start_menu_iso.py` covers what is left out: it starts the ISO
+  from the optical drive through its own menu (ISOLINUX under BIOS, GRUB under UEFI), presses Enter and waits for the
+  installer's first page. Not covered: Secure Boot, and an ISO written to a USB stick (the isohybrid layout).
 - **A synthetic machine.** A `pc` machine with a virtio NIC, IDE CD-ROM and a QEMU CPU model (`-cpu max`). Drivers for
   other hardware are not tested; QEMU's DHCP is not a real network.
 - **Serial console only.** There is no display; the kiosk shell (M1.4) needs a different harness for screenshots.
@@ -354,19 +353,19 @@ is not already locked, sets its password field to `!` (the old hash is gone, so 
 takes it out of the `sudo` group and removes `/etc/sudoers.d/live`; it exits non-zero, and live-config logs it, when a password is
 still usable afterwards. The account is found by what it is, not by the name `user`.
 
-What this does **not** cover, and what is not proven yet:
+On the booted image the `no-default-credentials` check proves the result: every account is locked. The component and the check are also
+tested against simulated machines (`tests/end_to_end/test_live_user_lock.py`, `test_selfcheck_script.py`). live-config runs the file only
+with the executable bit, which `os/build/assemble-config.sh` gives to every file that starts with `#!`.
 
-- **Not booted.** The component and the `no-default-credentials` check that proves its result were tested against simulated
-  machines only (`tests/end_to_end/test_live_user_lock.py`, `test_selfcheck_script.py`). Whether live-config on the real image runs
-  the file (it needs the executable bit, which `os/build/assemble-config.sh` gives to every file that starts with `#!`) and leaves
-  `/etc/shadow` as the check expects is shown by the first boot of a rebuilt image.
+What this does **not** cover:
+
 - **Autologin is a different door.** live-config's getty generator logs the live account in on `getty@tty1` to `tty6` without asking
-  for a password, so a locked password does not stop it. The kiosk masks `getty@tty1` and runs without a way to switch virtual
-  terminals (`cage` without `-s`), and the serial console asks for a login that no password opens; nothing in the boot test
+  for a password, so a locked password does not stop it. The kiosk masks `getty@tty1`, logind starts no login prompt on the
+  others (`10-pai-no-login-prompts.conf`), and the serial console asks for a login that no password opens; nothing in the boot test
   examines the other terminals. live-config has its own switch for it (`noautologin`, as `live-config.noautologin` on the kernel
   command line); the image's boot options do not set it, and its effect was not checked here.
 - The harness never logs in and never sends input (QEMU's stdin is `/dev/null`); the guest has no outside network (`restrict=on`,
   `--network none`) and its firewall drops everything inbound, so the only way in is a console that exists only inside the
   container.
-- A passing boot test still does not make the image safe to distribute: the *installed* system must have no default credentials
-  either (M1.5).
+- It says nothing about the *installed* system, which must have no default credentials either: that system's own self-check looks at them
+  (the install test, [INSTALL_TESTING](INSTALL_TESTING.md)).

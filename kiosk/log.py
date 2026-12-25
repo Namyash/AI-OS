@@ -22,8 +22,10 @@ _BEARER = re.compile(r"\b(bearer)\s+[A-Za-z0-9._~+/=-]+", re.IGNORECASE)
 # word qualify (the lookahead), so a long word is scanned once and the cost stays linear in the length of the text.
 _CREDENTIAL_WORDS = "token|secret|password|credential|cookie|authorization|pai_session|session_id"
 _CREDENTIAL_PAIR = re.compile(
-    rf"""(?<![\w.-])((?=[\w.-]*(?:{_CREDENTIAL_WORDS}))[\w.-]+)(\s*[:=]\s*)("[^"]*"|'[^']*'|\S+)""",
-    re.IGNORECASE,
+    rf"""(?<![\w.-])((?=[\w.-]*(?:{_CREDENTIAL_WORDS}))[\w.-]+)(\s*[:=]\s*)"""
+    # A quoted value (with escaped quotes in it), one that is never closed (a cut-off line: to its end), or one word.
+    r"""("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|["'][^\r\n]*|\S+)""",
+    re.IGNORECASE | re.DOTALL,
 )
 
 _secrets: frozenset[str] = frozenset()

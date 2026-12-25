@@ -49,7 +49,22 @@ def _read_passphrase(stream: TextIO) -> str:
     return text[:-1] if text.endswith("\n") else text
 
 
+_STOP_SIGNALS = (signal.SIGINT, signal.SIGTERM)
+
+
+def _hold_interrupts() -> None:
+    """From now on a stop request is not raised: the roll-back must finish.
+
+    Stopping a service sends more than one signal (systemd signals the whole group, and again once the main process is
+    gone). They are ignored rather than handled because the programs the roll-back starts inherit that, and the same
+    signals reach them.
+    """
+    for number in _STOP_SIGNALS:
+        signal.signal(number, signal.SIG_IGN)
+
+
 def _interrupt(signum: int, _frame: object) -> None:
+    _hold_interrupts()  # one request is enough
     raise KeyboardInterrupt(f"signal {signum}")
 
 
@@ -81,14 +96,17 @@ def main(
             host or LinuxHost(),
             events,
             random_bytes=random_bytes,
+            hold_interrupts=_hold_interrupts,
         )
     except InstallerError as exc:
         events.result(False, redact(str(exc)))
         return exc.exit_code
 
-    previous = {sig: signal.signal(sig, _interrupt) for sig in (signal.SIGINT, signal.SIGTERM)}
+    previous = {sig: signal.signal(sig, _interrupt) for sig in _STOP_SIGNALS}
     try:
         return EXIT_OK if engine.run() else EXIT_FAILURE
+    except KeyboardInterrupt:  # rolled back and reported by the engine: nothing is left to say about it
+        return EXIT_FAILURE
     finally:
         for sig, handler in previous.items():
             signal.signal(sig, handler)

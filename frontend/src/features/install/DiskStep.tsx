@@ -15,10 +15,25 @@ interface DiskStepProps {
 
 type Listing = { status: 'loading' } | { status: 'failed' } | { status: 'ready'; disks: Disk[] };
 
+/**
+ * The chosen disk, if the list still has that very disk: same name, same size, still acceptable. A choice made from an
+ * earlier list does not count for whatever now has its name; the installer would refuse it, and a radio button that looks
+ * chosen already cannot be chosen again.
+ */
+function findChosen(listing: Listing, chosen: Disk | null): Disk | undefined {
+  if (listing.status !== 'ready' || chosen === null) {
+    return undefined;
+  }
+  return listing.disks.find(
+    (disk) => disk.eligible && disk.name === chosen.name && disk.size_bytes === chosen.size_bytes,
+  );
+}
+
 /** Step 1: which disk. Only the disks the installer itself would accept can be chosen; the others say why not. */
 export function DiskStep({ client, chosen, onChoose, onNext }: DiskStepProps) {
   const [listing, setListing] = useState<Listing>({ status: 'loading' });
   const headingId = useId();
+  const current = findChosen(listing, chosen);
 
   const load = useCallback(
     async (signal?: AbortSignal) => {
@@ -72,13 +87,13 @@ export function DiskStep({ client, chosen, onChoose, onNext }: DiskStepProps) {
         <fieldset className="disk-list">
           <legend className="visually-hidden">Disks</legend>
           {listing.disks.map((disk) => (
-            <DiskChoice key={disk.name} disk={disk} selected={chosen?.name === disk.name} onChoose={onChoose} />
+            <DiskChoice key={disk.name} disk={disk} selected={disk === current} onChoose={onChoose} />
           ))}
         </fieldset>
       )}
 
       <div className="install-actions">
-        <button type="button" className="install-button" onClick={onNext} disabled={chosen === null}>
+        <button type="button" className="install-button" onClick={onNext} disabled={current === undefined}>
           Continue
         </button>
         <button type="button" className="install-button install-button--quiet" onClick={() => void load()}>
@@ -105,7 +120,7 @@ function DiskChoice({ disk, selected, onChoose }: { disk: Disk; selected: boolea
         onChange={() => onChoose(disk)}
       />
       <label htmlFor={inputId}>
-        <span className="disk-choice__name">{diskTitle(disk.model)}</span>
+        <span className="disk-choice__name">{diskTitle(disk.model)}</span>{' '}
         <span className="disk-choice__facts">
           {disk.name}, {formatSize(disk.size_bytes)}
           {disk.removable ? ', removable' : ''}

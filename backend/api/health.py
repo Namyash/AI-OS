@@ -24,8 +24,9 @@ class HealthResponse(BaseModel):
 
 
 def _read_schema_version(database_path: Path) -> int:
-    """Highest applied migration. sqlite3 connections are bound to their thread, so this opens its own."""
-    connection = migrate.connect(database_path)
+    """Highest applied migration. sqlite3 connections are bound to their thread, so this opens its own; asking for the
+    database's health must not create one where there is none."""
+    connection = migrate.connect(database_path, create=False)
     try:
         row = connection.execute("SELECT MAX(version) FROM schema_migrations").fetchone()
     finally:

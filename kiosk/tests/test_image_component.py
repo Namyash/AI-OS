@@ -140,7 +140,8 @@ def test_the_unit_keeps_the_sandbox_it_can_and_documents_each_deviation_with_a_m
     assert kiosk.scalar("SystemCallErrorNumber") == "EPERM"
     # Chromium's own sandbox needs exactly these namespaces: no more than the three that were measured to be needed.
     assert kiosk.words("RestrictNamespaces") == ["user", "pid", "net"]
-    assert "~" not in (kiosk.scalar("SystemCallFilter") or ""), "the filter stays an allow list"
+    # An allow list, and no longer than what the waiver below gives a reason for.
+    assert kiosk.words("SystemCallFilter") == ["@system-service", "@sandbox", "chroot", "mincore"]
     waivers = re.findall(r"^# pai-lint: (waive \w+|network-justified):", text, re.MULTILINE)
     assert sorted(waivers) == sorted(
         [
@@ -158,10 +159,19 @@ def test_the_unit_keeps_the_sandbox_it_can_and_documents_each_deviation_with_a_m
 
 
 def test_the_unit_does_not_pretend_to_enforce_what_the_login_session_takes_it_out_of() -> None:
-    # With PAMName= logind moves the processes into a session scope outside this unit's cgroup (measured). The cgroup
-    # based controls would then look protective and do nothing, so they must not be there: a reader would trust them.
+    # With PAMName= logind moves the processes into a session scope outside this unit's cgroup (measured). What systemd
+    # attaches to the cgroup would then look as if it worked and do nothing, so it must not be there: a reader would
+    # trust it. The log filter is one of them: journald looks it up by the cgroup of the program that writes.
     kiosk = unit()
-    for directive in ("IPAddressDeny", "IPAddressAllow", "DevicePolicy", "DeviceAllow", "MemoryMax", "TasksMax"):
+    for directive in (
+        "IPAddressDeny",
+        "IPAddressAllow",
+        "DevicePolicy",
+        "DeviceAllow",
+        "MemoryMax",
+        "TasksMax",
+        "LogFilterPatterns",
+    ):
         assert kiosk.scalar(directive) is None, (
             f"{directive} is attached to the unit's cgroup, which the session leaves"
         )

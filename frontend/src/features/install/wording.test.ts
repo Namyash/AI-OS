@@ -13,6 +13,11 @@ describe('stepLabel', () => {
     expect(stepLabel('a_b-c')).toBe('A b c');
   });
 
+  it('is not fooled by names every object has', () => {
+    expect(stepLabel('constructor')).toBe('Constructor');
+    expect(refusalText('constructor', 'a reason')).toBe('a reason');
+  });
+
   it('never returns an empty label', () => {
     expect(stepLabel('')).toBe('Working');
     expect(stepLabel('---')).toBe('Working');
@@ -31,8 +36,8 @@ describe('refusalText', () => {
   });
 
   it("adds what was wrong with typed details, minus the installer's prefix", () => {
-    expect(refusalText('invalid-input', 'invalid plan: hostname: too long')).toBe(
-      'The details were not accepted. hostname: too long',
+    expect(refusalText('invalid-input', 'invalid plan: hostname is required')).toBe(
+      'The details were not accepted. hostname is required',
     );
     expect(refusalText('invalid-input', null)).toBe('The details were not accepted.');
   });
@@ -85,8 +90,31 @@ describe('describeStartFailure', () => {
     expect(describeStartFailure(new ApiError('timeout', 'slow')).text).toMatch(/did not answer/);
     expect(describeStartFailure(new ApiError('network', 'down')).text).toMatch(/did not answer/);
     expect(describeStartFailure(new TypeError('boom')).text).toMatch(/Nothing was started/);
-    const other = new ApiError('http', 'HTTP 502', { status: 502, code: 'install_helper_unavailable' });
+    const helperSilent = new ApiError('http', 'HTTP 502', { status: 502, code: 'install_helper_unavailable' });
+    expect(describeStartFailure(helperSilent).text).toMatch(/did not answer/);
+    const other = new ApiError('http', 'HTTP 403', { status: 403, code: 'forbidden_origin' });
     expect(describeStartFailure(other).text).toMatch(/could not start/);
+  });
+
+  it('knows which failures leave it open whether the installation has begun', () => {
+    const open = [
+      new ApiError('timeout', 'slow'),
+      new ApiError('network', 'down'),
+      new ApiError('invalid-response', 'garbled', { status: 202 }),
+      new ApiError('http', 'HTTP 502', { status: 502, code: 'install_helper_unavailable' }),
+      new ApiError('http', 'HTTP 500', { status: 500 }),
+    ];
+    const settled = [
+      refused('mounted'),
+      new ApiError('http', 'HTTP 409', { status: 409, code: 'install_wrong_phase' }),
+      new ApiError('http', 'HTTP 422', { status: 422, code: 'validation_error' }),
+      new ApiError('http', 'no status'),
+      new ApiError('unauthorized', 'no session', { status: 401 }),
+      new TypeError('boom'),
+    ];
+
+    expect(open.map((error) => describeStartFailure(error).mayHaveStarted)).toEqual(open.map(() => true));
+    expect(settled.map((error) => describeStartFailure(error).mayHaveStarted)).toEqual(settled.map(() => false));
   });
 });
 

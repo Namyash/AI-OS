@@ -27,13 +27,14 @@ DEFAULT_PROFILE_DIR = Path("/var/lib/pai-ui/profile")
 DEFAULT_CHROMIUM = "chromium"
 
 # Seconds. The launcher never waits without a bound, and each phase has its own: the backend publishing its files,
-# one HTTP request, one DevTools command, the page appearing, and the pause between two looks at a running page. The
-# browser and render bounds are generous because a virtual machine under software CPU emulation starts Chromium many
-# times slower than hardware does; a healthy start on real or hardware-assisted virtual CPUs takes a few seconds.
+# one HTTP request, one DevTools command, the page appearing, and the pause between two looks at a running page.
+# When the browser or render bound is reached the service manager starts everything again from zero, so on a machine
+# whose healthy start takes longer the screen would stay empty for ever. They are therefore far above the few seconds
+# of a normal start: with 5 % of one processor core the real Chromium needed five minutes for both together.
 DEFAULT_HANDOFF_TIMEOUT = 60.0
 DEFAULT_REQUEST_TIMEOUT = 10.0
-DEFAULT_BROWSER_TIMEOUT = 60.0
-DEFAULT_RENDER_TIMEOUT = 120.0
+DEFAULT_BROWSER_TIMEOUT = 240.0
+DEFAULT_RENDER_TIMEOUT = 240.0
 DEFAULT_STATUS_INTERVAL = 5.0
 MAX_TIMEOUT = 3600.0
 

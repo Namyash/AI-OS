@@ -1,4 +1,5 @@
 import { readFileSync } from 'node:fs';
+import type { IncomingHttpHeaders } from 'node:http';
 import { isAbsolute } from 'node:path';
 import type { ProxyOptions } from 'vite';
 
@@ -19,10 +20,11 @@ export const BACKEND_URL_VARIABLE = 'PAI_BACKEND_URL';
 export const DEV_TOKEN_FILE_VARIABLE = 'PAI_DEV_TOKEN_FILE';
 
 /**
- * Backend paths forwarded by the dev and preview servers. Add a path here when the backend gains an endpoint the UI
- * calls; the UI must not assume endpoints that are not documented in docs/development/.
+ * Backend paths forwarded by the dev and preview servers, each with everything below it. Add a path here when the backend
+ * gains an endpoint the UI calls (tests/backend-proxy.test.ts fails for a path in `src/services` that is missing); the UI
+ * must not assume endpoints that are not documented in docs/development/.
  */
-export const BACKEND_PATHS: readonly string[] = ['/health'];
+export const BACKEND_PATHS: readonly string[] = ['/health', '/v1'];
 
 /**
  * The backend's own default address (`DEFAULT_HOST` and `DEFAULT_PORT` in backend/core/config.py, which is the only
@@ -95,6 +97,10 @@ interface HeaderTarget {
   setHeader(name: string, value: string): unknown;
 }
 
+interface IncomingRequest {
+  headers: IncomingHttpHeaders;
+}
+
 /**
  * Returns the handler that adds `Authorization: Bearer <token>` to a request on its way to the backend.
  *
@@ -121,6 +127,30 @@ function devTokenInjector(file: string, warn: Warn): (request: HeaderTarget) => 
   };
 }
 
+/** The `Host` header names this computer. Any other name could be a web page's own name pointed at 127.0.0.1. */
+function isLoopbackHost(host: string): boolean {
+  try {
+    return LOOPBACK_HOSTNAMES.has(new URL(`http://${host}`).hostname);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * The page served by the dev server names that server as its origin when it posts, which to the backend is another site:
+ * it refuses the request. A request from that page, and only from that page, is given the backend's own origin on the way.
+ * One from any other page keeps its `Origin` and is refused by the backend, so a web site that is open in the
+ * developer's browser cannot act through this proxy, which may be adding the developer's token.
+ */
+function presentAsSameOrigin(target: string): (request: HeaderTarget, incoming: IncomingRequest) => void {
+  return (request, { headers }) => {
+    const { origin, host } = headers;
+    if (origin !== undefined && host !== undefined && origin === `http://${host}` && isLoopbackHost(host)) {
+      request.setHeader('Origin', target);
+    }
+  };
+}
+
 /** The token file, as an absolute path (like the backend's own `PAI_TOKEN_FILE`), or undefined when not configured. */
 function resolveDevTokenFile(configured: string | undefined): string | undefined {
   const trimmed = configured?.trim();
@@ -134,8 +164,8 @@ function resolveDevTokenFile(configured: string | undefined): string | undefined
 }
 
 /**
- * The `server.proxy` / `preview.proxy` table: every path in `BACKEND_PATHS` goes to the configured backend, with the
- * developer's token added when `PAI_DEV_TOKEN_FILE` is set.
+ * The `server.proxy` / `preview.proxy` table: every path in `BACKEND_PATHS` goes to the configured backend, as a request
+ * from the backend's own page, and with the developer's token added when `PAI_DEV_TOKEN_FILE` is set.
  *
  * The target is checked first, so a target that is not on this computer throws before the token file is looked at:
  * the token is only ever attached to requests for a loopback backend.
@@ -146,13 +176,18 @@ export function backendProxy(
 ): Record<string, ProxyOptions> {
   const target = resolveBackendOrigin(env[BACKEND_URL_VARIABLE]);
   const tokenFile = resolveDevTokenFile(env[DEV_TOKEN_FILE_VARIABLE]);
+  // One for all paths, so that a file that cannot be used is reported once and not once per path.
+  const addToken = tokenFile === undefined ? undefined : devTokenInjector(tokenFile, warn);
 
-  const options: ProxyOptions = { target, changeOrigin: true };
-  if (tokenFile !== undefined) {
-    const inject = devTokenInjector(tokenFile, warn);
-    options.configure = (proxy) => {
-      proxy.on('proxyReq', inject);
-    };
-  }
+  const options: ProxyOptions = {
+    target,
+    changeOrigin: true,
+    configure: (proxy) => {
+      proxy.on('proxyReq', presentAsSameOrigin(target));
+      if (addToken !== undefined) {
+        proxy.on('proxyReq', addToken);
+      }
+    },
+  };
   return Object.fromEntries(BACKEND_PATHS.map((path) => [path, options]));
 }

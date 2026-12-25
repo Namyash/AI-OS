@@ -48,14 +48,29 @@ def discover(directory: Path = MIGRATIONS_DIR) -> list[Migration]:
     return found
 
 
-def connect(path: str | Path) -> sqlite3.Connection:
-    """Open a connection with the integrity-oriented settings the schema depends on."""
-    conn = sqlite3.connect(path, isolation_level=None)  # explicit transaction control
-    conn.execute("PRAGMA foreign_keys = ON")
-    conn.execute(f"PRAGMA busy_timeout = {_BUSY_TIMEOUT_MS}")
-    conn.execute("PRAGMA synchronous = FULL")  # favour durability over write speed
-    if str(path) != ":memory:":
-        conn.execute("PRAGMA journal_mode = WAL")
+def connect(path: str | Path, *, create: bool = True) -> sqlite3.Connection:
+    """Open a connection with the integrity-oriented settings the schema depends on.
+
+    SQLite makes a missing file by itself, which only the migration at start may do. With ``create=False`` a file that
+    is not there is an error (``sqlite3.OperationalError``), so nothing that merely reads leaves an empty one behind.
+    """
+    # isolation_level=None: explicit transaction control
+    if create:
+        conn = sqlite3.connect(path, isolation_level=None)
+    else:
+        conn = sqlite3.connect(f"{Path(path).absolute().as_uri()}?mode=rw", uri=True, isolation_level=None)
+    try:
+        conn.execute("PRAGMA foreign_keys = ON")
+        # Delete triggers also run for the row an INSERT OR REPLACE displaces. Without it the search indexes keep the
+        # old text and no longer match their tables.
+        conn.execute("PRAGMA recursive_triggers = ON")
+        conn.execute(f"PRAGMA busy_timeout = {_BUSY_TIMEOUT_MS}")
+        conn.execute("PRAGMA synchronous = FULL")  # favour durability over write speed
+        if str(path) != ":memory:":
+            conn.execute("PRAGMA journal_mode = WAL")
+    except sqlite3.Error:  # for example a file that is not a database: the caller gets no connection to close
+        conn.close()
+        raise
     return conn
 
 

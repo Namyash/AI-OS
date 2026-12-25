@@ -8,7 +8,7 @@ import pickle
 
 import pytest
 
-from installer.log import LOGGER_NAME, REDACTED, configure_logging, redact, register_secret
+from installer.log import LOGGER_NAME, REDACTED, configure_logging, redact, register_secret, unregister_secret
 from installer.secret import Secret
 
 VALUE = "s3cr3t-value-0123456789abcdef"
@@ -62,3 +62,30 @@ def test_a_secret_never_prints_or_pickles() -> None:
     with pytest.raises(TypeError):
         pickle.dumps(secret)
     assert secret.reveal() == VALUE and secret.reveal_bytes() == VALUE.encode()
+
+
+def test_a_record_that_cannot_be_scrubbed_is_replaced_never_written_raw(log_buffer: io.StringIO) -> None:
+    logging.getLogger(f"{LOGGER_NAME}.test").info("value %d", VALUE)  # the wrong format: rendering it fails
+    assert VALUE not in log_buffer.getvalue()
+    assert "log record suppressed: redaction failed" in log_buffer.getvalue()
+
+
+def test_a_secret_that_is_taken_out_again_is_no_longer_masked_and_the_others_still_are() -> None:
+    register_secret(VALUE)
+    register_secret("another-secret-value")
+    unregister_secret(VALUE)
+    unregister_secret("never registered")
+    assert redact(f"{VALUE} another-secret-value") == f"{VALUE} {REDACTED}"
+
+
+@pytest.mark.parametrize(
+    ("text", "left"),
+    [
+        ('passphrase="with a \\" quote inside" rest', "rest"),
+        ("secret='with a \\' quote inside' rest", "rest"),
+        ('password="cut off in the middle\nnext line', "next line"),
+    ],
+)
+def test_a_quoted_value_is_masked_whole_even_with_quotes_in_it_or_cut_off(text: str, left: str) -> None:
+    masked = redact(text)
+    assert "quote inside" not in masked and "in the middle" not in masked and masked.endswith(left)

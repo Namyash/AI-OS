@@ -191,6 +191,18 @@ describe('ApiClient.get', () => {
       expect(lastCall(fetch).init.signal?.aborted).toBe(true);
     });
 
+    it('waits as long as a call asks for, when the call asks for more', async () => {
+      const fetch = vi.fn<FetchLike>(hangingFetch);
+      const client = makeClient(fetch, { timeoutMs: 3_000 });
+      const pending = failureOf(client.post('/v1/install', {}, isHealthResponse, { timeoutMs: 9_000 }));
+
+      await vi.advanceTimersByTimeAsync(8_999);
+      expect(lastCall(fetch).init.signal?.aborted).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+
+      expect((await pending).kind).toBe('timeout');
+    });
+
     it('stops the timeout timer once the request has finished', async () => {
       const fetch = respondWith(() => jsonResponse(HEALTH_BODY));
 

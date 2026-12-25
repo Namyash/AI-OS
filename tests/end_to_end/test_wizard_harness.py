@@ -5,16 +5,19 @@ from __future__ import annotations
 import io
 import json
 import tarfile
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
 
 from tests.end_to_end import install_harness
-from tests.end_to_end.boot_harness import BootConfig, BootEnvironmentError
+from tests.end_to_end.boot_harness import BootConfig, BootEnvironmentError, StreamOutcome
 from tests.end_to_end.install_console import (
+    SCREEN_RUNS,
     WIZARD_DONE_LINE,
     WIZARD_ERROR_MARKER,
     WIZARD_HELPER_LINES,
+    screen_run_problems,
     wizard_problems,
 )
 from tests.end_to_end.install_harness import (
@@ -205,26 +208,80 @@ def test_the_json_the_wizard_run_types_is_what_prepare_reads() -> None:
     assert json.loads(settings) == {"username": "owner", "passphrase": PASSPHRASE}
 
 
-# ------------------------------------------------------------------------------------ the installed boot by screen
-def screen_problems(output: str, **overrides: bool) -> list[str]:
-    from tests.end_to_end.install_console import INSTALLED_DONE_LINE, installed_by_screen_problems
-
+# ------------------------------------------------------------------------------------ the runs driven on the screen
+def screen_problems(label: str, output: str, **overrides: bool) -> list[str]:
     options = {"timed_out": False, "exited_by_itself": True, "echoed_secret": False, **overrides}
-    return installed_by_screen_problems(INSTALLED_DONE_LINE + "\n" if output == "ok" else output, **options)
+    return screen_run_problems(label, f"[pai-e2e] {label}: done\n" if output == "ok" else output, **options)
 
 
-def test_an_installed_boot_that_unlocked_and_showed_the_assistant_is_a_pass() -> None:
-    assert screen_problems("ok") == []
+@pytest.mark.parametrize("label", SCREEN_RUNS)
+def test_a_run_that_reached_its_last_page_is_a_pass_and_another_runs_end_is_not(label: str) -> None:
+    assert screen_problems(label, "ok") == []
+    (other,) = [name for name in SCREEN_RUNS if name != label]
+    assert screen_problems(label, f"[pai-e2e] {other}: done\n") == [
+        f"the driver did not report that {SCREEN_RUNS[label]}"
+    ]
 
 
-def test_an_error_timeout_missing_end_and_printed_secret_are_each_reported() -> None:
-    from tests.end_to_end.install_console import INSTALLED_ERROR_MARKER
+@pytest.mark.parametrize("label", SCREEN_RUNS)
+def test_an_error_timeout_missing_end_and_printed_secret_are_each_reported(label: str) -> None:
+    error = f"[pai-e2e] {label}: ERROR: stage one: never appeared"
+    assert any("stage one" in text for text in screen_problems(label, error))
+    assert any("timeout" in text for text in screen_problems(label, "ok", timed_out=True, exited_by_itself=False))
+    assert any("did not report" in text for text in screen_problems(label, ""))
+    assert any("by itself" in text for text in screen_problems(label, "ok", exited_by_itself=False))
+    assert any("passphrase appeared" in text for text in screen_problems(label, "ok", echoed_secret=True))
 
-    assert any("stage unlock" in t for t in screen_problems(f"{INSTALLED_ERROR_MARKER} stage unlock: never appeared"))
-    assert any("timeout" in t for t in screen_problems("ok", timed_out=True, exited_by_itself=False))
-    assert any("did not report" in t for t in screen_problems(""))
-    assert any("by itself" in t for t in screen_problems("ok", exited_by_itself=False))
-    assert any("passphrase appeared" in t for t in screen_problems("ok", echoed_secret=True))
+
+@pytest.mark.parametrize("firmware", ["bios", "uefi"])
+def test_starting_from_the_menu_hands_the_driver_the_medium_and_the_firmware(
+    firmware: str, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    iso = tmp_path / "live.iso"
+    iso.touch()
+    commands: list[list[str]] = []
+
+    def stream(command: list[str], *_args: object, **_options: object) -> StreamOutcome:
+        commands.append(command)
+        return StreamOutcome(
+            "[pai-e2e] start-menu: done\n",
+            timed_out=False,
+            ended_by_itself=True,
+            stopped_by_handler=False,
+            returncode=0,
+        )
+
+    monkeypatch.setattr(install_harness, "stream_container", stream)
+    monkeypatch.setattr(install_harness, "LOG_DIR", tmp_path)
+    result = InstallSession("tag", InstallConfig(boot=BootConfig())).start_from_menu(iso, firmware)
+
+    assert result.problems == [] and result.log.is_file()
+    (command,) = commands
+    arguments = command[command.index("start-menu") :]
+    assert arguments[1] == install_harness.IN_CONTAINER_ISO
+    assert arguments[arguments.index("--firmware") + 1] == firmware
+    assert any(str(iso) in word and "readonly" in word for word in command), "the medium is there, and read-only"
+
+
+def test_a_passphrase_on_the_console_of_a_screen_run_is_a_problem_and_is_not_saved(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    def stream(*_args: object, scrub: Callable[[str], str], **_options: object) -> StreamOutcome:
+        return StreamOutcome(
+            scrub(f"typed {PASSPHRASE}\n[pai-e2e] installed: done\n"),
+            timed_out=False,
+            ended_by_itself=True,
+            stopped_by_handler=False,
+            returncode=0,
+        )
+
+    monkeypatch.setattr(install_harness, "stream_container", stream)
+    monkeypatch.setattr(install_harness, "LOG_DIR", tmp_path)
+    session = InstallSession("tag", InstallConfig(boot=BootConfig()), passphrase=Secret(PASSPHRASE))
+    result = session.boot_installed_by_screen()
+
+    assert [problem for problem in result.problems if "a secret was printed" in problem]
+    assert PASSPHRASE not in result.log.read_text(encoding="utf-8")
 
 
 def test_the_volume_is_kept_only_when_asked_and_says_so(monkeypatch: pytest.MonkeyPatch, capsys) -> None:

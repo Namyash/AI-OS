@@ -3,6 +3,7 @@ the QEMU command. Nothing here starts QEMU or Docker; the real run is test_wizar
 
 from __future__ import annotations
 
+import argparse
 import io
 import json
 import socket
@@ -12,6 +13,7 @@ from pathlib import Path
 
 import pytest
 
+from kiosk import config as kiosk_config
 from tests.end_to_end import container_wizard as wizard
 from tests.end_to_end.container_wizard import (
     Driver,
@@ -435,6 +437,55 @@ def test_the_screen_is_read_four_ways_and_the_readings_are_joined(
         "and the last is inverted"
     )
     assert all(argv[:3] == ["tesseract", (tmp_path / "screen.ppm").as_posix(), "stdout"] for argv, _ in calls)
+
+
+# ------------------------------------------------------------------------------------ the medium's own start menu
+def test_enter_is_pressed_at_the_menu_and_the_installer_is_waited_for() -> None:
+    stages = wizard.start_menu_stages(boot_timeout_s=1234)
+    script = Scripted(
+        "Live system (amd64 fail-safe mode)", "Choose the disk to install on", "Backend connected Version"
+    )
+    run_stages(stages, script.driver())
+    assert script.pressed == ["ret"]
+    assert [stage.timeout_s for stage in stages][1] == 1234
+
+
+def test_an_installer_page_whose_backend_does_not_answer_is_not_a_started_medium() -> None:
+    script = Scripted("fail-safe mode", "Choose the disk to install on. Backend unreachable")
+    with pytest.raises(StageError, match="Backend connected"):
+        run_stages(wizard.start_menu_stages(), script.driver())
+
+
+@pytest.mark.parametrize(("firmware", "flash_drives"), [("bios", 0), ("uefi", 2)])
+def test_the_medium_is_started_with_the_firmware_that_was_asked_for(
+    firmware: str, flash_drives: int, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    (tmp_path / "template.fd").touch()
+    found = wizard._install.Firmware(tmp_path / "code.fd", tmp_path / "template.fd")
+    monkeypatch.setattr(wizard._install, "WORK_DIR", tmp_path)
+    monkeypatch.setattr(wizard._install, "find_uefi_firmware", lambda: found)
+    runs: list[tuple[str, list[str], list[Stage]]] = []
+    monkeypatch.setattr(wizard, "drive_to_the_last_page", lambda *run: runs.append(run) or 7)
+    options = argparse.Namespace(iso=Path("/live.iso"), firmware=firmware, memory_mib=2048, cpus=2, boot_timeout=99.0)
+
+    assert wizard.run_start_menu(options) == 7, "how the run ended is passed on"
+
+    ((label, command, stages),) = runs
+    assert (label, stages[-1].timeout_s) == ("start-menu", 99.0)
+    assert sum("if=pflash" in word for word in command) == flash_drives
+    assert any(word.startswith("file=/live.iso,media=cdrom") for word in command)
+
+
+def test_the_first_page_may_take_longer_than_the_kiosk_itself_waits() -> None:
+    """Or the test gives up on a slow computer that the system would still have served. The boot comes before all that
+    and is taken to need as long again."""
+    limits = (
+        kiosk_config.DEFAULT_HANDOFF_TIMEOUT,
+        kiosk_config.DEFAULT_BROWSER_TIMEOUT,
+        kiosk_config.DEFAULT_RENDER_TIMEOUT,
+    )
+    first_page = wizard_stages("owner", PASSPHRASE)[0].timeout_s
+    assert first_page == wizard.FIRST_PAGE_TIMEOUT_S and first_page >= 2 * sum(limits)
 
 
 # ------------------------------------------------------------------------- the installed system's first start

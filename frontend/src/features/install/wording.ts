@@ -5,9 +5,17 @@ import { ApiError } from '../../services/api-error';
  * the installer adds later has no entry and falls back to a plain rendering, so nothing here has to be in step with it.
  */
 
-const STEP_LABELS: Readonly<Record<string, string>> = {
+type Wording = Readonly<Record<string, string>>;
+
+/** The entry for `key`, or undefined. Not a plain index: `constructor` and the like are "in" every object. */
+function lookUp(table: Wording, key: string): string | undefined {
+  return Object.hasOwn(table, key) ? table[key] : undefined;
+}
+
+const STEP_LABELS: Wording = {
   'resolve-target': 'Checking the chosen disk',
   'find-source': 'Finding the system to copy',
+  'check-account': 'Checking the account name',
   'prepare-recovery-key': 'Making the recovery key',
   wipe: 'Clearing the disk',
   partition: 'Dividing the disk',
@@ -35,7 +43,7 @@ const STEP_LABELS: Readonly<Record<string, string>> = {
 
 /** A step's name as a person reads it. */
 export function stepLabel(name: string): string {
-  const known = STEP_LABELS[name];
+  const known = lookUp(STEP_LABELS, name);
   if (known !== undefined) {
     return known;
   }
@@ -43,7 +51,7 @@ export function stepLabel(name: string): string {
   return words === '' ? 'Working' : `${words.charAt(0).toUpperCase()}${words.slice(1)}`;
 }
 
-const REFUSALS: Readonly<Record<string, string>> = {
+const REFUSALS: Wording = {
   'live-medium': 'This is the disk the system started from.',
   mounted: 'This disk is in use.',
   swap: 'This disk is in use as swap space.',
@@ -67,7 +75,7 @@ const REFUSALS: Readonly<Record<string, string>> = {
  * detail is kept for the rest and, for a known one, added after it when it says more (a name that must be changed).
  */
 export function refusalText(reason: string | null, detail: string | null): string {
-  const known = reason === null ? undefined : REFUSALS[reason];
+  const known = reason === null ? undefined : lookUp(REFUSALS, reason);
   if (known === undefined) {
     return detail ?? 'The installer refused this.';
   }
@@ -103,32 +111,44 @@ export interface Refusal {
   text: string;
   /** Whether the choice of disk has to be made again (the disk changed or cannot be used). */
   chooseDiskAgain: boolean;
+  /** Whether the installation may be running all the same: nobody said no, the answer just did not arrive. */
+  mayHaveStarted: boolean;
 }
+
+/** A failure that settles it: nothing was started. */
+function notStarted(text: string, chooseDiskAgain = false): Refusal {
+  return { text, chooseDiskAgain, mayHaveStarted: false };
+}
+
+const NO_ANSWER: Refusal = {
+  text: 'The installer service did not answer. If it has started, this page will show it.',
+  chooseDiskAgain: false,
+  mayHaveStarted: true,
+};
 
 /** What to tell the user when starting the installation did not work, from whatever the failure was. */
 export function describeStartFailure(error: unknown): Refusal {
   if (!(error instanceof ApiError)) {
-    return { text: 'Something went wrong in this page. Nothing was started.', chooseDiskAgain: false };
+    return notStarted('Something went wrong in this page. Nothing was started.');
   }
   switch (error.kind) {
     case 'http':
       if (error.code === 'install_refused') {
-        const reason = error.reason;
-        return {
-          text: refusalText(reason, error.detail),
-          chooseDiskAgain: reason !== null && reason in REFUSALS && !NOT_ABOUT_THE_DISK.includes(reason),
-        };
+        const { reason } = error;
+        const aboutTheDisk =
+          reason !== null && lookUp(REFUSALS, reason) !== undefined && !NOT_ABOUT_THE_DISK.includes(reason);
+        return notStarted(refusalText(reason, error.detail), aboutTheDisk);
       }
       if (error.code === 'install_wrong_phase') {
-        return { text: 'An installation has already started. This page shows how far it is.', chooseDiskAgain: false };
+        return notStarted('An installation has already started. This page shows how far it is.');
       }
-      return { text: 'The installer service could not start the installation.', chooseDiskAgain: false };
+      if (error.status !== null && error.status >= 500) {
+        return NO_ANSWER; // the backend is there, but it did not hear back from the installer either
+      }
+      return notStarted('The installer service could not start the installation.');
     case 'unauthorized':
-      return { text: 'This window has no valid session with the installer service.', chooseDiskAgain: false };
+      return notStarted('This window has no valid session with the installer service.');
     default:
-      return {
-        text: 'The installer service did not answer. If it has started, this page will show it.',
-        chooseDiskAgain: false,
-      };
+      return NO_ANSWER;
   }
 }

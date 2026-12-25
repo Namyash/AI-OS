@@ -13,6 +13,7 @@ its safety rules are [INSTALLER_DESIGN](../docs/architecture/INSTALLER_DESIGN.md
 | `host.py` | What the engine reads from the machine (device nodes, sysfs, procfs, the 0600 key file); `LinuxHost` is the real one. |
 | `mounts.py` | Parsing of `/proc/self/mountinfo` and `/proc/swaps`. |
 | `target.py` | Resolving the named disk and safety rules 1 to 4 (whole disk, not the live medium, nothing mounted or mapped, at least 16 GiB). |
+| `accounts.py` | Which account and group names the image already uses, so that a taken one is refused before the disk is touched. |
 | `context.py` | State shared by the steps, and the resource stack that undoes what they acquired (rollback and the orderly ending use the same stack). |
 | `steps/` | One function per step: `preflight`, `disk`, `luks`, `filesystems`, `copy`, `configure`, `boot`, `finish`. |
 | `engine.py` | The steps in order, one event per step, rollback on any failure. |

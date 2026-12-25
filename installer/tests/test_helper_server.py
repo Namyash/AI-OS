@@ -7,6 +7,8 @@ import os
 import socket
 import threading
 from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
 
 import pytest
 
@@ -19,7 +21,7 @@ from installer.helper.server import (
     kernel_reported_uid,
     serve_connection,
 )
-from installer.tests.helper_support import make_job
+from installer.tests.helper_support import HANG_TIMEOUT, make_job
 
 ALLOWED_UID = 4242
 needs_unix_sockets = pytest.mark.skipif(
@@ -37,7 +39,7 @@ def exchange(request: bytes | None, policy: ConnectionPolicy, *, half_close: boo
     dispatcher = Dispatcher(make_job()[0])
     client, served = socket.socketpair()
     try:
-        client.settimeout(5)
+        client.settimeout(HANG_TIMEOUT)
         if request is not None:
             client.sendall(request)
         if half_close:
@@ -81,6 +83,47 @@ def test_a_request_that_never_ends_is_dropped_at_the_size_limit() -> None:
 def test_a_caller_that_stops_sending_is_dropped_at_the_deadline(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(server, "CLIENT_TIMEOUT_SECONDS", 0.1)
     assert exchange(b'{"op": "sta', policy_for(ALLOWED_UID)) == b""
+
+
+def test_a_caller_that_sends_a_little_at_a_time_cannot_hold_the_connection_past_the_deadline(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """There is one connection at a time: whoever keeps it open keeps the wizard out."""
+    monkeypatch.setattr(server, "CLIENT_TIMEOUT_SECONDS", 0.3)
+    client, served = socket.socketpair()
+    stop = threading.Event()
+
+    def drip() -> None:
+        while not stop.wait(0.05):
+            try:
+                client.send(b"x")
+            except OSError:
+                return
+
+    answers: list[bytes | None] = []
+    reader = threading.Thread(target=lambda: answers.append(server.read_request(served)), daemon=True)
+    threading.Thread(target=drip, daemon=True).start()
+    try:
+        # In a thread, so that a deadline that never comes fails this test and does not hang it.
+        reader.start()
+        reader.join(HANG_TIMEOUT)
+        assert not reader.is_alive(), "the connection is still held"
+        assert answers == [None]
+    finally:
+        stop.set()
+        client.close()
+        served.close()
+
+
+def test_the_deadline_has_passed_even_if_more_of_the_request_is_waiting(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(server, "CLIENT_TIMEOUT_SECONDS", 0.0)
+    client, served = socket.socketpair()
+    try:
+        client.sendall(b'{"op": "state"}\n')
+        assert server.read_request(served) is None
+    finally:
+        client.close()
+        served.close()
 
 
 def test_a_malformed_request_is_answered_with_an_error_not_dropped() -> None:
@@ -135,6 +178,40 @@ def test_a_start_that_is_not_socket_activation_is_refused(environment: dict[str,
         inherited_socket(environment, 99)
 
 
+def test_every_connection_is_served_in_turn_until_the_process_is_stopped() -> None:
+    class Listener:
+        def __init__(self, *connections: socket.socket) -> None:
+            self.waiting = list(connections)
+
+        def accept(self) -> tuple[socket.socket, str]:
+            if not self.waiting:
+                raise SystemExit(0)  # how a stop signal ends the loop
+            return self.waiting.pop(0), ""
+
+    pairs = [socket.socketpair() for _ in range(3)]
+    for client, _ in pairs:
+        client.settimeout(HANG_TIMEOUT)
+        client.sendall(b'{"op": "state"}\n')
+    listener: Any = Listener(*(served for _, served in pairs))
+    with pytest.raises(SystemExit):
+        server.serve_forever(listener, Dispatcher(make_job()[0]), policy_for(ALLOWED_UID))
+    assert [json.loads(client.recv(65536))["ok"] for client, _ in pairs] == [True, True, True]
+    for client, _ in pairs:
+        client.close()
+
+
+def test_a_caller_the_kernel_cannot_name_is_nobody(monkeypatch: pytest.MonkeyPatch) -> None:
+    def refuse(*_arguments: object) -> bytes:
+        raise OSError("not a Unix socket")
+
+    connection: Any = SimpleNamespace(getsockopt=refuse)
+    monkeypatch.setattr(server.socket, "SO_PEERCRED", 17, raising=False)
+    assert kernel_reported_uid(connection) is None
+    monkeypatch.delattr(server.socket, "SO_PEERCRED")
+    assert kernel_reported_uid(connection) is None, "a platform that cannot say who is calling lets nobody in"
+    assert not ConnectionPolicy(frozenset({0, 1000})).permits(connection)
+
+
 # ------------------------------------------------------------------------------------------------ the real kernel
 @needs_unix_sockets
 def test_the_kernel_reports_the_uid_of_the_process_on_the_other_end() -> None:
@@ -161,10 +238,10 @@ def test_a_real_unix_socket_round_trip(tmp_path: Path) -> None:
     thread = threading.Thread(target=serve_one, daemon=True)
     thread.start()
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
-        client.settimeout(5)
+        client.settimeout(HANG_TIMEOUT)
         client.connect(path)
         client.sendall(b'{"op": "disks"}\n')
         reply = json.loads(client.makefile("rb").readline())
-    thread.join(5)
+    thread.join(HANG_TIMEOUT)
     listener.close()
     assert reply["ok"] is True and reply["result"]["disks"]

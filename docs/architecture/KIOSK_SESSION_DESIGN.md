@@ -53,7 +53,8 @@ revocable, expiring session id that is not the token.
 
 ## Frontend contract
 
-No token handling at all. Same-origin `fetch` (the cookie rides along). `/health` returning 401 means "this window has no valid session" and is shown as such.
+No token handling at all. Same-origin `fetch` (the cookie rides along). `/health` returning 401 means "this window has no valid session" and is shown as such;
+the page keeps asking slowly, because the launcher may install a new session at any time.
 Development: the Vite dev proxy may inject an `Authorization` header from a developer-supplied token file (dev only, loopback target only).
 
 ## Kiosk contract

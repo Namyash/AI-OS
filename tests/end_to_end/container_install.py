@@ -178,27 +178,55 @@ def install_command(
     )
 
 
+def firmware_options(firmware: Firmware | None, variables: Path | None) -> list[str]:
+    """Nothing for BIOS (SeaBIOS, when `firmware` is None), else UEFI from pflash with `variables`, the writable copy of
+    the firmware's variable store."""
+    if firmware is None:
+        return []
+    if variables is None:
+        raise ValueError("a UEFI boot needs the writable copy of the variable store")
+    return [
+        "-drive", f"if=pflash,format=raw,unit=0,readonly=on,file={firmware.code.as_posix()}",
+        "-drive", f"if=pflash,format=raw,unit=1,file={variables.as_posix()}",
+    ]  # fmt: skip
+
+
 def disk_boot_command(
     *, memory_mib: int, cpus: int, firmware: Firmware | None, variables: Path | None = None, monitor: str = "none"
 ) -> list[str]:
-    """QEMU for booting the installed disk on its own: BIOS (SeaBIOS) when `firmware` is None, else UEFI from
-    pflash with
-    `variables`, the writable copy of the firmware's variable store. The boot device is the first disk."""
-    firmware_options: list[str] = []
-    if firmware is not None:
-        if variables is None:
-            raise ValueError("a UEFI boot needs the writable copy of the variable store")
-        firmware_options = [
-            "-drive", f"if=pflash,format=raw,unit=0,readonly=on,file={firmware.code.as_posix()}",
-            "-drive", f"if=pflash,format=raw,unit=1,file={variables.as_posix()}",
-        ]  # fmt: skip
+    """QEMU for booting the installed disk on its own. The boot device is the first disk."""
     return [
         *machine_options(memory_mib, cpus, monitor),
         "-boot", "order=c",
         *target_drive_options(TARGET_IMAGE),
-        *firmware_options,
+        *firmware_options(firmware, variables),
         *device_options(),
     ]  # fmt: skip
+
+
+def medium_boot_command(
+    *, iso: Path, memory_mib: int, cpus: int, firmware: Firmware | None, variables: Path | None, monitor: str
+) -> list[str]:
+    """QEMU for starting the ISO as a person does: from the optical drive, through the boot loader that is on it."""
+    return [
+        *machine_options(memory_mib, cpus, monitor),
+        "-boot", "order=d",
+        "-drive", f"file={iso.as_posix()},media=cdrom,readonly=on,format=raw",
+        *firmware_options(firmware, variables),
+        *device_options(),
+    ]  # fmt: skip
+
+
+def prepare_firmware(kind: str) -> tuple[Firmware | None, Path | None]:
+    """The firmware for `kind` (bios or uefi) and, for UEFI, a fresh writable copy of its variable store."""
+    if kind != "uefi":
+        return None, None
+    firmware = find_uefi_firmware()
+    if firmware is None:
+        raise RuntimeError("no UEFI firmware in this image")
+    variables = WORK_DIR / "OVMF_VARS.fd"
+    shutil.copyfile(firmware.variables_template, variables)
+    return firmware, variables
 
 
 def plan_medium_command(stage: Path, destination: Path) -> list[str]:
@@ -328,13 +356,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 )
             )
         if args.step == "boot-disk":
-            firmware = find_uefi_firmware() if args.firmware == "uefi" else None
-            variables = None
-            if args.firmware == "uefi":
-                if firmware is None:
-                    raise RuntimeError("no UEFI firmware in this image")
-                variables = WORK_DIR / "OVMF_VARS.fd"
-                shutil.copyfile(firmware.variables_template, variables)
+            firmware, variables = prepare_firmware(args.firmware)
             _exec(disk_boot_command(memory_mib=args.memory_mib, cpus=args.cpus, firmware=firmware, variables=variables))
     except (BootFilesNotFoundError, RuntimeError, ValueError, OSError) as error:
         print(f"[pai-e2e] ERROR: {error}", file=sys.stderr, flush=True)

@@ -398,22 +398,26 @@ def wizard_problems(output: str, *, timed_out: bool, exited_by_itself: bool, ech
     return problems
 
 
-INSTALLED_DONE_LINE = "[pai-e2e] installed: done"
-INSTALLED_ERROR_MARKER = "[pai-e2e] installed: ERROR:"
+# What the last page of each run driven on the screen shows, by the run's label (container_wizard.py).
+SCREEN_RUNS = {
+    "installed": "the installed system unlocked and showed the assistant",
+    "start-menu": "the medium started through its own menu and showed the installer",
+}
 
 
-def installed_by_screen_problems(
-    output: str, *, timed_out: bool, exited_by_itself: bool, echoed_secret: bool
+def screen_run_problems(
+    label: str, output: str, *, timed_out: bool, exited_by_itself: bool, echoed_secret: bool
 ) -> list[str]:
-    """Why this console is not an installed system that unlocked with the typed passphrase and showed the assistant."""
+    """Why this console is not a run of the screen driver that reached its last page; `label` is one of SCREEN_RUNS."""
     problems: list[str] = []
+    error_marker = f"[pai-e2e] {label}: ERROR:"
     if timed_out:
-        problems.append("the installed boot did not finish within the timeout")
+        problems.append("the run did not finish within the timeout")
     for line in output.splitlines():
-        if INSTALLED_ERROR_MARKER in line:
-            problems.append(line[line.index(INSTALLED_ERROR_MARKER) :].strip()[:600])
-    if INSTALLED_DONE_LINE not in output:
-        problems.append("the driver did not report that the installed system unlocked and showed the assistant")
+        if error_marker in line:
+            problems.append(line[line.index(error_marker) :].strip()[:600])
+    if f"[pai-e2e] {label}: done" not in output:
+        problems.append(f"the driver did not report that {SCREEN_RUNS[label]}")
     if not exited_by_itself and not timed_out:
         problems.append("the driver did not end the run by itself")
     if echoed_secret:

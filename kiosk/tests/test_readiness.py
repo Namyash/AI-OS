@@ -255,3 +255,15 @@ def test_a_page_that_stops_being_examinable_after_ready_is_not_ready(tmp_path: P
     assert state_of(path) == "not-ready"
     ready.publish(READY_PAGE)
     assert state_of(path) == "ready"
+
+
+def test_a_file_that_cannot_be_put_in_place_leaves_no_half_written_one_behind(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def refuse(*_args: object) -> None:
+        raise OSError(30, "Read-only file system")
+
+    monkeypatch.setattr(readiness.os, "replace", refuse)
+    with pytest.raises(OSError, match="Read-only"):
+        write_ready_file(tmp_path / "ready", ReadyReport.from_probe(None))
+    assert list(tmp_path.iterdir()) == []

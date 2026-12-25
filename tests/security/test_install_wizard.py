@@ -8,7 +8,7 @@ the real backend routes end to end.
 from __future__ import annotations
 
 import json
-import time
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -161,9 +161,11 @@ def wizard(tmp_path: Path):
     from backend.api.app import create_app
     from backend.core.config import load_settings
     from backend.tests.api.support import PORT, client_for
-    from installer.tests.helper_support import make_job
+    from installer.tests.fakes import FakeSystem
+    from installer.tests.helper_support import FakeLauncher, make_job
 
-    job, system, _launcher = make_job()
+    system, looked = FakeSystem.live_machine(), threading.Event()
+    job, _, _ = make_job(system, FakeLauncher(system, gate=looked))
     settings = load_settings(
         {
             "PAI_PORT": str(PORT),
@@ -176,14 +178,14 @@ def wizard(tmp_path: Path):
     )
     with client_for(create_app(settings, install_helper=_loopback_helper(job))) as client:
         token = settings.token_file.read_text(encoding="ascii")
-        yield client, {"Authorization": f"Bearer {token}", "Origin": f"http://127.0.0.1:{PORT}"}, job, system
+        yield client, {"Authorization": f"Bearer {token}", "Origin": f"http://127.0.0.1:{PORT}"}, looked, system
 
 
 def test_the_wizards_whole_flow_works_through_the_real_backend_and_the_real_helper(wizard) -> None:
-    from installer.tests.helper_support import START_ARGUMENTS
+    from installer.tests.helper_support import START_ARGUMENTS, wait_for
     from installer.tests.support import RECOVERY_TEXT
 
-    client, headers, _job, system = wizard
+    client, headers, looked, system = wizard
     state = client.get("/v1/install/state", headers=headers).json()
     assert state["available"] is True and state["phase"] == "idle"
 
@@ -195,10 +197,10 @@ def test_the_wizards_whole_flow_works_through_the_real_backend_and_the_real_help
 
     started = client.post("/v1/install", headers=headers, json=START_ARGUMENTS)
     assert started.status_code == 202 and started.json()["phase"] == "running"
-    deadline = time.monotonic() + 5
-    while client.get("/v1/install/state", headers=headers).json()["phase"] != "succeeded":
-        assert time.monotonic() < deadline, "the installation never finished"
-        time.sleep(0.01)
+    looked.set()  # without this the fake engine may have finished before the answer is made up
+    wait_for(
+        lambda: client.get("/v1/install/state", headers=headers).json()["phase"] == "succeeded", "the installation"
+    )
     finished = client.get("/v1/install/state", headers=headers).json()
     assert finished["recovery_key"] == "pending"
     assert [entry["state"] for entry in finished["progress"]] == ["done", "done", "done"]

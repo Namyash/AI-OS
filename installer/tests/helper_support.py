@@ -13,6 +13,7 @@ from installer.helper.job import InstallJob
 from installer.tests.fakes import GIB, FakeSystem
 from installer.tests.support import PASSPHRASE, RECOVERY_TEXT
 
+HANG_TIMEOUT = 30.0  # seconds to wait for what must come: only a test that hangs takes this long
 WORK_DIR = "/run/pai-install"
 RECOVERY_KEY_PATH = f"{WORK_DIR}/helper/recovery-key"
 PLAN_PATH = f"{WORK_DIR}/helper/plan.json"
@@ -60,7 +61,7 @@ class FakeChild:
     def lines(self) -> Iterator[str]:
         for index, event in enumerate(self._events):
             if self._gate is not None and index == self._hold_after:
-                assert self._gate.wait(10), "the test never released the fake engine"
+                assert self._gate.wait(HANG_TIMEOUT), "the test never released the fake engine"
             yield event if isinstance(event, str) else json.dumps(event)
 
     def wait(self) -> int:
@@ -103,7 +104,7 @@ def make_job(
     return InstallJob(system, launcher, system, work_dir=WORK_DIR, code_dir="/opt/pai"), system, launcher
 
 
-def wait_for(condition: Callable[[], bool], what: str, timeout: float = 5.0) -> None:
+def wait_for(condition: Callable[[], bool], what: str, timeout: float = HANG_TIMEOUT) -> None:
     deadline = time.monotonic() + timeout
     while not condition():
         assert time.monotonic() < deadline, f"timed out waiting for {what}"

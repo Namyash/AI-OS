@@ -27,6 +27,6 @@ deliberately has no `Conflicts=` and does not pull in `systemd-udev-settle` (eit
 * It copies the live root with one filesystem per `rsync` (`/usr/lib/modules` must stay visible, hence `ProtectKernelModules=no`).
 * `after=poweroff` goes through systemd (`systemctl poweroff`), not the `reboot(2)` system call, which the unit's filter denies.
 
-None of this was run against the real engine yet: the unit's sandbox is checked by the lint and `systemd-analyze` offline, and
-`install-auto.sh` by `tests/end_to_end/test_installer_component.py` with the tools replaced. The end-to-end proof is
-`docs/development/INSTALL_TESTING.md`.
+The unit's sandbox is checked by the lint and `systemd-analyze` offline, and `install-auto.sh` by
+`tests/end_to_end/test_installer_component.py` with the tools replaced. Both run for real, with the real engine, in the installation
+test under QEMU: `docs/development/INSTALL_TESTING.md`.

@@ -1,7 +1,8 @@
 # Installation
 
-**Status: there is no installable release yet.** The ISO builds from source (see DEVELOPMENT.md), but the installer, encrypted storage
-and the AI interface are later milestones (M1.3 to M1.5). This page records the target procedure and the VM settings that matter for privacy.
+**Status: there is no published release yet.** The ISO builds from source (see DEVELOPMENT.md) and installs onto an encrypted disk through its
+own wizard, proven under QEMU only. The assistant itself (a local model) is Phase 2. This page records the procedure and the VM settings that
+matter for privacy.
 
 ## Target virtual machine
 
@@ -16,7 +17,7 @@ and the AI interface are later milestones (M1.3 to M1.5). This page records the 
 
 ## Hypervisor privacy settings (do this before first boot)
 
-The guest cannot enforce these; they are controlled by the host. Disable:
+The guest cannot enforce these; they are controlled by the host. Step-by-step recipes for VMware and VirtualBox, a generator for a locked-down VMware file and the table to record a run are in [HYPERVISORS.md](HYPERVISORS.md). Disable:
 
 - Shared clipboard (VMware: *Guest Isolation → Enable copy and paste*; VirtualBox: *General → Advanced → Shared Clipboard = Disabled*)
 - Drag and drop (same locations)
@@ -36,7 +37,7 @@ provisioning and testing. Nothing has been run on VMware, VirtualBox or real har
 
 ## Install flow
 
-1. Boot the ISO; the interface opens on the installer (on an installed system it opens on the assistant instead).
+1. Boot the ISO and press Enter at its start menu; the interface opens on the installer (on an installed system it opens on the assistant instead).
 2. Choose the target disk (it will be erased; the disk you booted from cannot be chosen), name the account and the computer, choose your encryption
    passphrase (at least 12 characters, typed twice), then type the disk's name to confirm.
 3. Wait for the installation, then write down the **recovery key** it shows. It is shown on request and can be shown again until you confirm you

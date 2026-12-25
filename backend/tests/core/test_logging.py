@@ -4,11 +4,14 @@ from __future__ import annotations
 
 import json
 import logging
+import sys
+import threading
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping
 
 import pytest
 
+from backend.core import logging as log_module
 from backend.core.logging import (
     REDACTED,
     JsonFormatter,
@@ -68,6 +71,13 @@ def emit(capsys: pytest.CaptureFixture[str], root_logging_restored: None) -> Emi
         ('payload {"session_id": "Zm9vYmFyYmF6cXV4"}', "Zm9vYmFyYmF6cXV4"),
         ("PAI_SESSION: Zm9vYmFyYmF6cXV4", "Zm9vYmFyYmF6cXV4"),
         ("Cookie: theme=dark; pai_session=Zm9vYmFyYmF6cXV4", "Zm9vYmFyYmF6cXV4"),
+        ("passphrase=one-word-passphrase", "one-word-passphrase"),
+        ("passphrase: several words of it", "words of it"),
+        ('body {"passphrase": "several words of it", "disk": "sda"}', "several words of it"),
+        ('{"password": "with a \\" quote inside"}', "quote inside"),
+        ("secret='with a \\' quote inside'", "quote inside"),
+        ('{"password": "cut off in the middl', "off in the middl"),
+        ("token='cut off too", "off too"),
     ],
 )
 def test_secrets_in_messages_are_masked(text: str, secret: str) -> None:
@@ -83,6 +93,14 @@ def test_non_secret_text_is_untouched() -> None:
 
 def test_redaction_keeps_the_key_and_unrelated_fields() -> None:
     assert redact_text("password=hunter2 user=sam") == f"password={REDACTED} user=sam"
+
+
+def test_a_quoted_value_ends_at_its_own_closing_quote() -> None:
+    assert redact_text('{"passphrase": "a \\" b", "disk": "sda"}') == f'{{"passphrase": {REDACTED}, "disk": "sda"}}'
+
+
+def test_a_value_that_is_cut_off_hides_its_own_line_and_no_other() -> None:
+    assert redact_text('password="cut off here\nnext line') == f"password={REDACTED}\nnext line"
 
 
 def test_redaction_is_idempotent() -> None:
@@ -116,7 +134,8 @@ def test_a_header_value_is_masked_to_the_end_of_its_line_only() -> None:
 # Redaction runs synchronously on the event loop for every record, so its cost must stay linear in the text.
 # Each input defeats a different shortcut: a long word, a word made only of sensitive names, sensitive keys with
 # separators and quotes, and runs of spaces, quotes and Bearer prefixes. The old pattern needed 2-4 s for 30 KB
-# of "key"; the budget is generous so a slow CI machine does not fail it, yet far below that.
+# of "key"; the budget is generous so a slow machine does not fail it, yet far below that. It counts this program's own
+# processor time: on a busy machine the clock on the wall would count what the other programs do as well.
 REDACTION_BUDGET_SECONDS = 1.0
 ADVERSARIAL_INPUTS = {
     "long word": "a" * 300_000,
@@ -124,6 +143,10 @@ ADVERSARIAL_INPUTS = {
     "mixed sensitive run": "tokenkeypassword-secret." * 20_000,
     "many assignments": "password=x " * 40_000,
     "unterminated quotes": 'password="x ' * 40_000,
+    "escaped quotes": 'password="x\\"' * 40_000,
+    "backslash run": 'password="' + "\\" * 300_000,
+    "backslash runs": ('password="' + "\\" * 9 + " ") * 20_000,
+    "words after a passphrase": "passphrase: a b c " * 20_000,
     "header lines": "Authorization: Basic abc\n" * 20_000,
     "spaces": "key" + " " * 300_000,
     "quote run": '"' * 300_000,
@@ -133,9 +156,9 @@ ADVERSARIAL_INPUTS = {
 
 @pytest.mark.parametrize("text", ADVERSARIAL_INPUTS.values(), ids=ADVERSARIAL_INPUTS.keys())
 def test_redaction_time_is_linear_even_on_adversarial_input(text: str) -> None:
-    started = time.perf_counter()
+    started = time.process_time()
     redact_text(text)
-    assert time.perf_counter() - started < REDACTION_BUDGET_SECONDS
+    assert time.process_time() - started < REDACTION_BUDGET_SECONDS
 
 
 def test_a_secret_is_still_found_at_the_end_of_a_very_long_record() -> None:
@@ -166,6 +189,47 @@ def test_unregistering_one_owner_leaves_the_other_secrets_masked() -> None:
     assert redact_text(f"{kept} {dropped}") == f"{REDACTED} {dropped}"
 
 
+class HeldRegistry(Mapping[str, str]):
+    """The registry as a writer reads it. The first one that does is held in the middle until the test lets it go on."""
+
+    def __init__(self, content: dict[str, str]) -> None:
+        self._content = content
+        self.being_read, self.go_on = threading.Event(), threading.Event()
+
+    def __iter__(self) -> Iterator[str]:
+        if not self.being_read.is_set():
+            self.being_read.set()
+            assert self.go_on.wait(30), "the test never let the writer go on"
+        return iter(self._content)
+
+    def __getitem__(self, handle: str) -> str:
+        return self._content[handle]
+
+    def __len__(self) -> int:
+        return len(self._content)
+
+
+def test_a_secret_registered_while_another_one_is_being_removed_is_not_lost(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Sessions end on the event loop while a passphrase is registered in a worker thread. Each of them reads the
+    registry, builds a new one and puts it in place, so the second must wait until the first is through."""
+    held = HeldRegistry({"session": "ends-just-now-0001", "other": "stays-registered-0002"})
+    monkeypatch.setattr(log_module, "_secrets", held)
+    removes = threading.Thread(target=unregister_secret, args=("session",), daemon=True)
+    registers = threading.Thread(target=register_secret, args=("a-passphrase-0003",), daemon=True)
+    removes.start()
+    assert held.being_read.wait(30)
+
+    registers.start()
+    registers.join(1)
+    assert registers.is_alive(), "it did not wait: what it registers is gone when the first writer is through"
+    held.go_on.set()
+    removes.join(30)
+    registers.join(30)
+
+    assert redact_text("ends-just-now-0001") == "ends-just-now-0001"
+    assert redact_text("stays-registered-0002 a-passphrase-0003") == f"{REDACTED} {REDACTED}"
+
+
 def test_registering_a_short_secret_is_refused() -> None:
     # An empty or tiny registration would mask ordinary text everywhere.
     with pytest.raises(ValueError, match="at least"):
@@ -186,6 +250,13 @@ def test_nested_structures_are_scrubbed_recursively() -> None:
         "items": [{"token": REDACTED}, f"Bearer {REDACTED}"],
         "n": None,
     }
+
+
+@pytest.mark.parametrize(("number", "text"), [("nan", "nan"), ("inf", "inf"), ("-inf", "-inf")])
+def test_numbers_json_cannot_spell_are_written_as_text(emit: Emit, number: str, text: str) -> None:
+    assert emit("measured", extra={"value": float(number), "list": [float(number), 1.5]})["value"] == text
+    line = json.dumps(redact_value("list", [float(number), 1.5]), allow_nan=False)
+    assert json.loads(line) == [text, 1.5]
 
 
 def test_self_referencing_structures_cannot_recurse_forever() -> None:
@@ -227,6 +298,15 @@ def test_exception_text_is_redacted_but_keeps_the_error_type(
     record = json.loads(capsys.readouterr().out)
     assert "hunter2" not in json.dumps(record)
     assert "RuntimeError" in record["exception"]
+
+
+def test_the_formatter_alone_renders_an_exception_too() -> None:
+    """The redaction filter normally renders it first; the formatter does not depend on that."""
+    try:
+        raise RuntimeError("boom")
+    except RuntimeError:
+        record = logging.LogRecord("x", logging.ERROR, "f.py", 1, "failed", (), sys.exc_info())
+    assert "RuntimeError: boom" in json.loads(JsonFormatter().format(record))["exception"]
 
 
 def test_core_keys_cannot_be_overridden_by_extras(emit: Emit) -> None:
@@ -276,3 +356,8 @@ def test_configure_logging_leaves_foreign_handlers_alone(root_logging_restored: 
     logging.getLogger().addHandler(foreign)
     configure_logging("info")
     assert foreign in logging.getLogger().handlers
+
+
+@pytest.mark.parametrize("text", ["password=", "token: ", "cookie=\r\n"])
+def test_a_key_without_a_value_is_left_as_it_is(text: str) -> None:
+    assert redact_text(text) == text

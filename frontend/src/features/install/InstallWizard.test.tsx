@@ -1,6 +1,6 @@
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import { useMemo, useState } from 'react';
-import { describe, expect, it } from 'vitest';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { describe, expect, it, vi } from 'vitest';
 import type { InstallState } from '../../services/install';
 import { jsonResponse, makeClient } from '../../test/fakes';
 import {
@@ -15,19 +15,40 @@ import { InstallWizard } from './InstallWizard';
 
 const PASSPHRASE = 'correct horse battery staple';
 
-/** The wizard as the app runs it: the installer's state comes from the backend, and `refresh` re-reads it. */
-function Harness({ backend, contact = 'ok' }: { backend: FakeInstallBackend; contact?: 'ok' | 'lost' }) {
+/**
+ * The wizard as the app runs it: the installer's state comes from the backend, and `refresh` re-reads it. `answers` counts
+ * the states the wizard has shown and reacted to (the effect of a parent runs after those of its children).
+ */
+function Harness({
+  backend,
+  contact = 'ok',
+  beforeAnswer,
+}: {
+  backend: FakeInstallBackend;
+  contact?: 'ok' | 'lost';
+  /** Holds back what `refresh` brings, as a slow computer does. */
+  beforeAnswer?: () => Promise<void>;
+}) {
   const client = useMemo(() => makeClient(backend.fetch), [backend]);
   const [state, setState] = useState<InstallState>(backend.state);
+  const seen = useRef(new Set<InstallState>());
+  const [answers, setAnswers] = useState(0);
+  useEffect(() => {
+    setAnswers(seen.current.add(state).size);
+  }, [state]);
   return (
-    <InstallWizard
-      client={client}
-      state={state}
-      contact={contact}
-      refresh={async () => {
-        setState(backend.state);
-      }}
-    />
+    <>
+      <InstallWizard
+        client={client}
+        state={state}
+        contact={contact}
+        refresh={async () => {
+          await beforeAnswer?.();
+          setState({ ...backend.state }); // like every answer from the network, never the same object twice
+        }}
+      />
+      <span data-testid="answers">{answers}</span>
+    </>
   );
 }
 
@@ -74,6 +95,28 @@ describe('the disk step', () => {
     expect(screen.getByRole('button', { name: 'Continue' })).toBeDisabled();
     fireEvent.click(screen.getByRole('radio', { name: /Virtual disk/ }));
     expect(screen.getByRole('button', { name: 'Continue' })).toBeEnabled();
+  });
+
+  it('keeps the choice when the list is read again and the disk is still there, and drops it when it is not', async () => {
+    const backend = fakeInstallBackend();
+    render(<Harness backend={backend} />);
+    fireEvent.click(await screen.findByRole('radio', { name: /Virtual disk/ }));
+
+    press('Look again');
+    expect(screen.getByRole('button', { name: 'Continue' }), 'while the list is being read').toBeDisabled();
+    expect(await screen.findByRole('radio', { name: /Virtual disk/ })).toBeChecked();
+    expect(screen.getByRole('button', { name: 'Continue' })).toBeEnabled();
+
+    backend.disks = [{ ...TARGET_DISK, eligible: false, reason: 'mounted', detail: '/dev/sda is mounted' }];
+    press('Look again');
+    expect(await screen.findByText(/This disk is in use/)).toBeInTheDocument();
+    expect(screen.getByRole('radio', { name: /Virtual disk/ })).not.toBeChecked();
+    expect(screen.getByRole('button', { name: 'Continue' })).toBeDisabled();
+
+    backend.disks = [];
+    press('Look again');
+    expect(await screen.findByText('No disk was found.')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Continue' })).toBeDisabled();
   });
 
   it('says so when no disk is found or the list cannot be read, and can look again', async () => {
@@ -222,6 +265,39 @@ describe('the review step and starting', () => {
     ]);
   });
 
+  it('stays on the last question, with nothing to press, until the installer says that it has begun', async () => {
+    const backend = fakeInstallBackend();
+    let answer = () => {};
+    const beforeAnswer = vi.fn(() => new Promise<void>((resolve) => (answer = resolve)));
+    render(<Harness backend={backend} beforeAnswer={beforeAnswer} />);
+    await reachReview();
+    type(/Type sda to confirm/, 'sda');
+    press('Erase the disk and install');
+    await waitFor(() => expect(beforeAnswer).toHaveBeenCalled());
+
+    expect(screen.getByRole('heading', { name: 'Check, then install' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Starting' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Back' })).toBeDisabled();
+    answer();
+    expect(await screen.findByRole('heading', { name: 'Installing' })).toBeInTheDocument();
+    expect(backend.calls.filter(({ path }) => path === '/v1/install/disks')).toHaveLength(1);
+  });
+
+  it('goes back to the first question when the installer knows nothing of the start it accepted', async () => {
+    const backend = fakeInstallBackend();
+    backend.onStart = () => jsonResponse(backend.state, 202); // and it is still idle: its service was started anew
+    render(<Harness backend={backend} />);
+    await reachReview();
+    type(/Type sda to confirm/, 'sda');
+    press('Erase the disk and install');
+
+    expect(await screen.findByRole('heading', { name: 'Choose the disk to install on' })).toBeInTheDocument();
+    expect(await screen.findByRole('radio', { name: /Virtual disk/ })).toBeEnabled();
+    press('Continue');
+    press('Continue');
+    expect(screen.getByLabelText('Passphrase')).toHaveValue('');
+  });
+
   it('drops the passphrase from the page as soon as the installation has started', async () => {
     const backend = fakeInstallBackend();
     render(<Harness backend={backend} />);
@@ -248,13 +324,43 @@ describe('the review step and starting', () => {
     );
     press('Choose the disk again');
     expect(await screen.findByRole('radio', { name: /Virtual disk/ })).toBeInTheDocument();
-    press('Look again');
+  });
+
+  it('can choose the same disk again after its size changed: the only disk must not be a dead end', async () => {
+    const backend = fakeInstallBackend();
+    render(<Harness backend={backend} />);
+    await reachReview();
+    // The disk was swapped for a bigger one of the same name; the installer refuses the size the page was shown.
+    backend.disks = [{ ...TARGET_DISK, size_bytes: 2 * TARGET_DISK.size_bytes }];
+    backend.onStart = () => refusalResponse('size-changed', 'sda is not the size that was shown');
+    type(/Type sda to confirm/, 'sda');
+    press('Erase the disk and install');
+    await screen.findByRole('alert');
+    press('Choose the disk again');
+
+    const bigger = await screen.findByRole('radio', { name: /sda, 128\.0 GiB/ });
+    expect(bigger, 'a choice made from the old list is not a choice of this disk').not.toBeChecked();
+    expect(screen.getByRole('button', { name: 'Continue' })).toBeDisabled();
+    fireEvent.click(bigger);
+    press('Continue');
+    press('Continue');
+    type('Passphrase', PASSPHRASE);
+    type('Type it again', PASSPHRASE);
+    press('Continue');
+    backend.onStart = undefined;
+    type(/Type sda to confirm/, 'sda');
+    press('Erase the disk and install');
+
+    expect(await screen.findByRole('heading', { name: 'Installing' })).toBeInTheDocument();
+    expect(backend.calls.filter((call) => call.path === '/v1/install').at(-1)?.body).toMatchObject({
+      size_bytes: 2 * TARGET_DISK.size_bytes,
+    });
   });
 
   it("shows what was wrong with the typed details, without the installer's plumbing prefix", async () => {
     const backend = fakeInstallBackend();
     backend.onStart = () =>
-      refusalResponse('invalid-input', 'invalid plan: username: must start with a lowercase letter');
+      refusalResponse('invalid-input', 'invalid plan: username must start with a lowercase letter');
     render(<Harness backend={backend} />);
     await reachReview();
     type(/Type sda to confirm/, 'sda');
@@ -262,7 +368,7 @@ describe('the review step and starting', () => {
     press('Erase the disk and install');
 
     const alert = await screen.findByRole('alert');
-    expect(alert).toHaveTextContent('The details were not accepted. username: must start with a lowercase letter');
+    expect(alert).toHaveTextContent('The details were not accepted. username must start with a lowercase letter');
     expect(alert).not.toHaveTextContent('invalid plan');
     expect(screen.queryByRole('button', { name: 'Choose the disk again' })).not.toBeInTheDocument();
   });
@@ -279,6 +385,64 @@ describe('the review step and starting', () => {
     press('Erase the disk and install');
 
     expect(await screen.findByRole('alert')).toHaveTextContent('The installer service did not answer');
+    expect(screen.getByRole('heading', { name: 'Check, then install' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Erase the disk and install' })).toBeEnabled(); // it can be tried again
+  });
+
+  describe('when the answer to the start is lost although the installation began', () => {
+    /** The installer takes the request and moves on to `phase`; the page never hears back. */
+    async function startAndLoseTheAnswer(backend: FakeInstallBackend, after: Partial<InstallState>): Promise<void> {
+      backend.onStart = () => {
+        backend.state = { ...backend.state, ...after };
+        throw new TypeError('Failed to fetch');
+      };
+      render(<Harness backend={backend} />);
+      await reachReview();
+      type(/Type sda to confirm/, 'sda');
+      press('Erase the disk and install');
+    }
+
+    it('shows the progress and drops the passphrase', async () => {
+      const backend = fakeInstallBackend();
+      await startAndLoseTheAnswer(backend, { phase: 'running' });
+
+      expect(await screen.findByRole('heading', { name: 'Installing' })).toBeInTheDocument();
+      expect(screen.queryByText(/did not answer/)).not.toBeInTheDocument();
+    });
+
+    it('says so when that installation has already failed, instead of leaving the review page standing', async () => {
+      const backend = fakeInstallBackend();
+      await startAndLoseTheAnswer(backend, { phase: 'failed', error: 'step mkfs failed: mkfs.ext4 failed (exit 1)' });
+
+      expect(await screen.findByText('The last installation did not finish.')).toBeInTheDocument();
+      expect(screen.getByText(/step mkfs failed/)).toBeInTheDocument();
+      expect(await screen.findByRole('radio', { name: /Virtual disk/ })).toBeChecked();
+      press('Continue');
+      press('Continue');
+      expect(screen.getByLabelText('Passphrase')).toHaveValue('');
+      expect(screen.getByLabelText('Type it again')).toHaveValue('');
+    });
+
+    it('goes on to the recovery key when that installation has already finished', async () => {
+      const backend = fakeInstallBackend();
+      await startAndLoseTheAnswer(backend, { phase: 'succeeded', recovery_key: 'pending' });
+
+      expect(await screen.findByRole('heading', { name: 'Installed. Keep the recovery key.' })).toBeInTheDocument();
+    });
+  });
+
+  it('keeps a refused start on the review page when an earlier installation had failed', async () => {
+    const backend = fakeInstallBackend({ phase: 'failed', error: 'step wipe failed' });
+    backend.onStart = () => refusalResponse('mounted', '/dev/sda is mounted at /mnt');
+    render(<Harness backend={backend} />);
+    await reachReview();
+    type(/Type sda to confirm/, 'sda');
+    press('Erase the disk and install');
+
+    // Not at once: only the installer's next answer could send the page back to the start.
+    await waitFor(() => expect(screen.getByTestId('answers')).toHaveTextContent('2'));
+    expect(screen.getByRole('alert')).toHaveTextContent('This disk is in use.');
+    expect(screen.getByRole('heading', { name: 'Check, then install' })).toBeInTheDocument();
   });
 });
 
@@ -296,6 +460,7 @@ describe('starting again after a failure', () => {
 
     expect(await screen.findByText('The last installation did not finish.')).toBeInTheDocument();
     expect(screen.getByRole('heading', { name: 'Choose the disk to install on' })).toBeInTheDocument();
+    expect(await screen.findByRole('radio', { name: /Virtual disk/ })).toBeChecked();
     press('Continue'); // the disk and the account name are remembered
     expect(screen.getByLabelText('Account name')).toHaveValue('owner');
     press('Continue');
@@ -381,9 +546,12 @@ describe('the recovery key and the restart', () => {
 
   it('shows the key on request and lets the user go on only after saying they have kept it', async () => {
     render(<Harness backend={finished()} />);
+    screen.getByRole('button', { name: 'Show the recovery key' }).focus();
     press('Show the recovery key');
 
-    expect(await screen.findByText(RECOVERY_KEY)).toBeInTheDocument();
+    const key = await screen.findByRole('group', { name: 'Recovery key' });
+    expect(key).toHaveTextContent(RECOVERY_KEY);
+    await waitFor(() => expect(key).toHaveFocus()); // it replaced the button that had it
     const next = screen.getByRole('button', { name: 'Continue' });
     expect(next).toBeDisabled();
     fireEvent.click(screen.getByLabelText(/I have written the recovery key down/));
@@ -397,9 +565,11 @@ describe('the recovery key and the restart', () => {
     await screen.findByText(RECOVERY_KEY);
     fireEvent.click(screen.getByLabelText(/I have written the recovery key down/));
 
+    screen.getByRole('button', { name: 'Continue' }).focus(); // a real click or key press does this by itself
     press('Continue');
 
-    expect(await screen.findByRole('heading', { name: 'Installed' })).toBeInTheDocument();
+    const heading = await screen.findByRole('heading', { name: 'Installed' });
+    await waitFor(() => expect(heading).toHaveFocus()); // the button that had it is gone
     expect(screen.queryByText(RECOVERY_KEY)).not.toBeInTheDocument();
     expect(document.body.textContent).not.toContain(RECOVERY_KEY);
     expect(backend.calls.map((call) => call.path)).toContain('/v1/install/acknowledge');

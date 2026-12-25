@@ -101,6 +101,32 @@ def test_a_bad_stdin_passphrase_is_a_config_error_that_never_echoes_it(tmp_path:
     assert stdin.strip() == "" or stdin.strip() not in outcome.out + outcome.err
 
 
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"passphrase": "short"},
+        {"passphrase": ...},
+        {"passphrase": 5},
+        {"passphrase_source": "file"},
+        {"passphrase_source": "stdin"},
+        {"recovery_key_file": "relative"},
+        {"recovery_key_file": ...},
+    ],
+)
+def test_the_reason_a_plan_is_refused_can_be_read(tmp_path: Path, change: dict[str, Any]) -> None:
+    """Field names such as ``passphrase`` look like credentials to the log redaction, which used to mask the rule."""
+    error = invoke(tmp_path, plan_document(**change)).events[-1]["error"]
+    assert "[REDACTED]" not in error and next(iter(change)) in error
+
+
+def test_bytes_that_are_not_text_on_stdin_are_a_config_error_before_anything_runs(tmp_path: Path) -> None:
+    """What Python makes of the bytes ff fe in the C locale, which is the locale the install helper starts it in."""
+    document = plan_document(passphrase_source="stdin", passphrase=...)
+    outcome = invoke(tmp_path, document, stdin="\udcff\udcfe-long-enough-passphrase\n")
+    assert outcome.code == EXIT_CONFIG and outcome.system.calls == []
+    assert "unaccented letters" in outcome.events[-1]["error"]
+
+
 def test_an_invalid_plan_exits_78_before_anything_runs_and_never_echoes_the_passphrase(tmp_path: Path) -> None:
     outcome = invoke(tmp_path, plan_document(confirm_wipe=False, hostname="-"))
     assert outcome.code == EXIT_CONFIG and outcome.system.calls == [] and outcome.system.secret_files == {}
@@ -146,6 +172,13 @@ def test_signal_handlers_are_restored_after_a_run(tmp_path: Path) -> None:
     before = signal.getsignal(signal.SIGTERM)
     invoke(tmp_path, plan_document())
     assert signal.getsignal(signal.SIGTERM) == before
+
+
+def test_without_a_root_concept_the_installer_refuses(monkeypatch: pytest.MonkeyPatch) -> None:
+    from installer import cli
+
+    monkeypatch.delattr(cli.os, "geteuid", raising=False)
+    assert cli._effective_uid() == -1
 
 
 def test_the_module_entry_point_reports_a_result_event_and_never_touches_a_disk(tmp_path: Path) -> None:

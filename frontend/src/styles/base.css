@@ -32,12 +32,17 @@ body {
 }
 
 /*
- * Motion: the only animation is the turning "connecting" mark (components/StateMark.css), which stops under
- * prefers-reduced-motion. There are no transitions and no smooth scrolling. A new animation must add its own
- * reduced-motion rule next to it.
+ * Motion: nothing is animated, on purpose. The system runs in virtual machines without a graphics card, where the
+ * processor draws every frame: one small turning mark took a third of a core from the installation it was reporting on.
+ * The only thing that moves is the mark of the current installation step, one step with each answer of the installer
+ * (components/StateMark.tsx), and not under prefers-reduced-motion. There are no transitions and no smooth scrolling.
  */
 
-/* Text for screen readers only: still read, never seen. */
+/*
+ * Text for screen readers only: still read, never seen. It is placed absolutely, so an area that scrolls must be positioned
+ * itself (tests/layout-contract.test.ts). Otherwise the texts below its visible part stretch the whole page, which then has a
+ * second scrollbar and lets the header slide away.
+ */
 .visually-hidden {
   position: absolute;
   width: 1px;

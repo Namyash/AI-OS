@@ -13,9 +13,11 @@ container, see docs/development/DEVELOPMENT.md) and ownership is checked only wh
 from __future__ import annotations
 
 import ast
+import itertools
 import json
 import os
 import re
+import shlex
 import subprocess
 import sys
 from pathlib import Path
@@ -489,6 +491,7 @@ def test_a_symbolic_link_in_an_installed_tree_fails_the_build(tree: Tree, name: 
 
 
 @needs_bash
+@pytest.mark.root
 @pytest.mark.skipif(not hasattr(os, "geteuid") or os.geteuid() != 0, reason="needs root to give the source an owner")
 def test_the_image_files_belong_to_the_user_who_builds_not_to_whoever_owns_the_source(tree: Tree) -> None:
     other_owner = 4242  # an account that is not the builder (root); on a Linux host this is the developer's uid
@@ -573,6 +576,32 @@ def test_every_source_is_mounted_read_only_where_the_container_script_reads_it(
     assert source is not None
     assert mounts[source[1]] == (host_directory, True)
     assert (REPO / host_directory).is_dir()
+
+
+def _calls_of(script: str) -> dict[str, int]:
+    """Every shell script of the repository that runs ``script``, with the number of arguments it passes."""
+    calls = {}
+    for path in sorted(
+        path for top in (OS_DIR, KIOSK_DIR, INSTALLER_DIR, REPO / "scripts") for path in top.rglob("*.sh")
+    ):
+        for line in path.read_text(encoding="utf-8").replace("\\\n", " ").splitlines():
+            words = [] if line.lstrip().startswith("#") or script not in line else shlex.split(line, comments=True)
+            for index, word in enumerate(words):
+                if word.endswith(f"/{script}"):
+                    given = itertools.takewhile(lambda one: not re.match(r"\d?[<>|&;]", one), words[index + 1 :])
+                    calls[path.relative_to(REPO).as_posix()] = len(list(given))
+    return calls
+
+
+@pytest.mark.parametrize("script", [SCRIPT, FRONTEND_SCRIPT], ids=lambda script: script.name)
+def test_every_script_that_runs_a_build_script_passes_all_that_it_asks_for(script: Path) -> None:
+    """One caller is a test that needs a network and is run by hand: nothing else would notice that it is outdated."""
+    text = script.read_text(encoding="utf-8")
+    usage = re.search(rf"^# usage: {re.escape(script.name)} (.+)$", text, re.MULTILINE)
+    assert usage is not None
+    calls = _calls_of(script.name)
+    assert len(calls) >= 2, f"the image build and the kiosk's integration test both run it, found only {calls}"
+    assert calls == dict.fromkeys(calls, len(usage[1].split()))
 
 
 def test_the_container_script_hands_the_assembly_to_the_assemble_script_and_copies_nothing_itself() -> None:

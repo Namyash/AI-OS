@@ -65,15 +65,25 @@ class NodeMaker(threading.Thread):
             if (child / "partition").exists():
                 self._node(Path("/dev") / child.name, child / "dev")
         for dm in Path("/sys/block").glob("dm-*"):
-            name = (dm / "dm" / "name").read_text().strip()
-            Path("/dev/mapper").mkdir(exist_ok=True)
-            self._node(Path("/dev/mapper") / name, dm / "dev")
+            name = self._announced(dm / "dm" / "name")
+            if name is not None:
+                Path("/dev/mapper").mkdir(exist_ok=True)
+                self._node(Path("/dev/mapper") / name, dm / "dev")
 
     @staticmethod
-    def _node(path: Path, devfile: Path) -> None:
-        if path.exists() or not devfile.exists():
+    def _announced(attribute: Path) -> str | None:
+        """What /sys says, or None for a device that is going away while it is looked at: that one needs no node."""
+        try:
+            return attribute.read_text().strip()
+        except OSError:
+            return None
+
+    @classmethod
+    def _node(cls, path: Path, devfile: Path) -> None:
+        numbers = None if path.exists() else cls._announced(devfile)
+        if numbers is None:
             return
-        major, minor = devfile.read_text().strip().split(":")
+        major, minor = numbers.split(":")
         os.mknod(path, 0o660 | 0o060000, os.makedev(int(major), int(minor)))  # 0o060000: S_IFBLK
 
 
@@ -125,6 +135,7 @@ def main() -> int:
     try:
         run_steps(ctx, nodes, loop_path, source, work, recovery_file)
     finally:
+        check(nodes.is_alive(), "the device nodes were looked after until the end")
         nodes.stop.set()
         leftovers = ctx.resources.unwind()
         check(leftovers == [], f"the safety net released nothing it should not have needed to ({leftovers})")

@@ -25,23 +25,34 @@ REPO = Path(__file__).resolve().parents[2]
 FAKE_BROWSER = Path(__file__).with_name("fake_chromium.py")
 posix_only = pytest.mark.skipif(os.name != "posix", reason="starts a browser with inherited descriptors: POSIX only")
 
-# Short bounds so a failure path takes a second or two, long enough that a healthy run never trips them.
-FAST_TIMEOUTS = {
-    "PAI_KIOSK_HANDOFF_TIMEOUT": "2",
-    "PAI_KIOSK_REQUEST_TIMEOUT": "3",
-    "PAI_KIOSK_BROWSER_TIMEOUT": "3",
-    "PAI_KIOSK_RENDER_TIMEOUT": "3",
+HANG_TIMEOUT = 30.0  # seconds to wait for what must come: only a test that hangs takes this long
+
+# A healthy run never reaches these, however busy the machine is. A test about one of the limits sets its own.
+LIMITS = {
+    "PAI_KIOSK_HANDOFF_TIMEOUT": f"{HANG_TIMEOUT:g}",
+    "PAI_KIOSK_REQUEST_TIMEOUT": f"{HANG_TIMEOUT:g}",
+    "PAI_KIOSK_BROWSER_TIMEOUT": f"{HANG_TIMEOUT:g}",
+    "PAI_KIOSK_RENDER_TIMEOUT": f"{HANG_TIMEOUT:g}",
     "PAI_KIOSK_STATUS_INTERVAL": "0.3",
 }
 
 
-def wait_until(condition: Callable[[], Any], timeout: float = 15.0, what: str = "the condition") -> Any:
+def wait_until(condition: Callable[[], Any], timeout: float = HANG_TIMEOUT, what: str = "the condition") -> Any:
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         if value := condition():
             return value
         time.sleep(0.05)
     raise AssertionError(f"timed out after {timeout:g} s waiting for {what}")
+
+
+def is_running(pid: int) -> bool:
+    """A process that has ended but was not collected yet (a zombie) does nothing any more: it does not count."""
+    try:
+        stat = Path(f"/proc/{pid}/stat").read_text(encoding="utf-8")
+    except (FileNotFoundError, ProcessLookupError):
+        return False
+    return stat.rpartition(")")[2].split()[0] not in "ZX"
 
 
 @dataclass
@@ -51,7 +62,7 @@ class Run:
     process: subprocess.Popen[bytes]
     stderr_path: Path
 
-    def wait(self, timeout: float = 20.0) -> int:
+    def wait(self, timeout: float = HANG_TIMEOUT) -> int:
         return self.process.wait(timeout=timeout)
 
     def stop(self) -> int:
@@ -120,7 +131,9 @@ class Rig:
             "PAI_KIOSK_PROFILE_DIR": str(self.profile_dir),
             "PAI_KIOSK_CHROMIUM": str(self.browser_wrapper()),
             "PAI_KIOSK_CHROMIUM_FLAGS": flags,
-            **FAST_TIMEOUTS,
+            **LIMITS,
+            # Set only while coverage is measured: the launcher is another process and has to be told.
+            **{name: value for name, value in os.environ.items() if name.startswith(("COV_CORE_", "COVERAGE_"))},
             **self.extra_env,
             **overrides,
         }

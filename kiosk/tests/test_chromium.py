@@ -12,6 +12,7 @@ from pathlib import Path
 
 import pytest
 
+from kiosk import chromium
 from kiosk.chromium import (
     BLANK_APP_URL,
     COMMAND_FD,
@@ -27,7 +28,7 @@ from kiosk.chromium import (
 )
 from kiosk.config import load_settings
 from kiosk.errors import ConfigError, KioskError
-from kiosk.tests.support import posix_only
+from kiosk.tests.support import HANG_TIMEOUT, posix_only, wait_until
 
 
 def settings_for(tmp_path: Path, **extra: str):
@@ -201,6 +202,7 @@ class TestProfile:
             prepare_profile(link)
         assert target.is_dir()
 
+    @pytest.mark.root
     @pytest.mark.skipif(not hasattr(os, "geteuid") or os.geteuid() != 0, reason="needs root to give it another owner")
     def test_a_directory_of_another_user_is_not_deleted(self, tmp_path: Path) -> None:
         directory = tmp_path / "theirs"
@@ -320,20 +322,14 @@ class TestSpawn:
 
     def test_exit_status_is_reported_once_and_a_signal_is_a_negative_status(self) -> None:
         browser = spawn(["/bin/sh", "-c", "exit 3"], {})
-        status = None
-        deadline = time.monotonic() + 5
-        while status is None and time.monotonic() < deadline:
-            status = browser.poll()
-            time.sleep(0.02)
-        assert status == 3
+        wait_until(lambda: browser.poll() is not None)
+        assert browser.poll() == 3
         assert browser.poll() == 3
         os.close(browser.command_fd)
         os.close(browser.reply_fd)
 
         victim = spawn(["/bin/sh", "-c", "kill -KILL $$"], {})
-        deadline = time.monotonic() + 5
-        while victim.poll() is None and time.monotonic() < deadline:
-            time.sleep(0.02)
+        wait_until(lambda: victim.poll() is not None)
         assert victim.returncode == -signal.SIGKILL
         os.close(victim.command_fd)
         os.close(victim.reply_fd)
@@ -342,17 +338,11 @@ class TestSpawn:
         marker = tmp_path / "helper.pid"
         browser = spawn(["/bin/sh", "-c", f"sleep 60 & echo $! > {marker}; wait"], {"PATH": os.environ["PATH"]})
         try:
-            deadline = time.monotonic() + 5
-            while not (marker.exists() and marker.read_text().strip()) and time.monotonic() < deadline:
-                time.sleep(0.02)
-            helper = int(marker.read_text().strip())
+            helper = int(wait_until(lambda: marker.exists() and marker.read_text().strip()))
             assert is_running(helper)
             browser.stop(grace=2)
             assert browser.returncode is not None
-            deadline = time.monotonic() + 5
-            while is_running(helper) and time.monotonic() < deadline:
-                time.sleep(0.05)
-            assert not is_running(helper)
+            wait_until(lambda: not is_running(helper), what="the end of the program the browser had started")
         finally:
             os.close(browser.command_fd)
             os.close(browser.reply_fd)
@@ -365,7 +355,7 @@ class TestSpawn:
             started = time.monotonic()
             browser.stop(grace=0.5)
             assert browser.returncode == -signal.SIGKILL
-            assert time.monotonic() - started < 5
+            assert time.monotonic() - started < HANG_TIMEOUT, "by itself it would have run for ever"
         finally:
             os.close(browser.command_fd)
             os.close(browser.reply_fd)
@@ -373,9 +363,7 @@ class TestSpawn:
     def test_stopping_a_browser_that_already_exited_is_harmless(self) -> None:
         browser = spawn(["/bin/sh", "-c", "exit 0"], {})
         try:
-            deadline = time.monotonic() + 5
-            while browser.poll() is None and time.monotonic() < deadline:
-                time.sleep(0.02)
+            wait_until(lambda: browser.poll() is not None)
             browser.stop()
             assert browser.returncode == 0
         finally:
@@ -387,3 +375,9 @@ def test_a_process_that_someone_else_reaped_is_reported_as_gone() -> None:
     gone = BrowserProcess(pid=2**22 + 7, command_fd=-1, reply_fd=-1)  # no such child of this process
     if os.name == "posix":
         assert gone.poll() == -1
+
+
+def test_a_system_that_cannot_start_a_browser_this_way_says_so(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delattr(chromium.os, "posix_spawn", raising=False)
+    with pytest.raises(KioskError, match="needs a POSIX system"):
+        spawn(["browser"], {})

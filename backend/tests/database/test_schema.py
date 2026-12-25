@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pytest
 
+from backend.database import migrate
 from backend.database.migrate import (
     Migration,
     MigrationError,
@@ -262,3 +263,90 @@ def test_settings_are_unique_per_scope(db: sqlite3.Connection) -> None:
     with pytest.raises(sqlite3.IntegrityError):
         db.execute(insert, (None,))  # NULL scope must still be unique
     db.execute(insert, ("u1",))
+
+
+def test_a_database_from_a_newer_version_is_not_touched() -> None:
+    conn = connect(":memory:")
+    apply_migrations(conn)
+    with pytest.raises(MigrationError, match="not in the source tree"):
+        apply_migrations(conn, discover()[:-1])
+
+
+def test_a_migration_that_was_renamed_is_not_the_one_that_was_applied() -> None:
+    conn = connect(":memory:")
+    apply_migrations(conn)
+    first, *rest = discover()
+    with pytest.raises(MigrationError, match="not in the source tree"):
+        apply_migrations(conn, [Migration(first.version, "another_name", first.sql), *rest])
+
+
+def test_a_migration_that_ends_its_own_transaction_fails_without_a_second_error() -> None:
+    conn = connect(":memory:")
+    with pytest.raises(MigrationError, match="failed"):
+        apply_migrations(conn, [Migration(1, "commits_early", "COMMIT; SELECT * FROM nowhere;")])
+    assert not conn.in_transaction
+
+
+def test_each_new_migration_is_applied_to_a_database_that_has_the_earlier_ones(tmp_path: Path) -> None:
+    conn = connect(tmp_path / "pai.sqlite3")
+    try:
+        for count, migration in enumerate(discover(), start=1):
+            assert apply_migrations(conn, discover()[:count]) == [migration.version]
+    finally:
+        conn.close()
+
+
+# ------------------------------------------------------------------ opening the file
+def test_opening_makes_the_file_only_when_that_was_asked_for(tmp_path: Path) -> None:
+    path = tmp_path / "a folder with spaces & 100% #1" / "pai.sqlite3"
+    path.parent.mkdir()
+    with pytest.raises(sqlite3.OperationalError):
+        connect(path, create=False)
+    assert not path.exists()
+    connect(path).close()
+    assert path.exists()
+    connect(path, create=False).close()
+
+
+def test_every_connection_has_the_settings_the_schema_depends_on(tmp_path: Path) -> None:
+    conn = connect(tmp_path / "pai.sqlite3")
+    try:
+        settings = {
+            name: conn.execute(f"PRAGMA {name}").fetchone()[0]
+            for name in ("foreign_keys", "recursive_triggers", "synchronous", "journal_mode", "busy_timeout")
+        }
+    finally:
+        conn.close()
+    assert settings == {
+        "foreign_keys": 1,
+        "recursive_triggers": 1,
+        "synchronous": 2,
+        "journal_mode": "wal",
+        "busy_timeout": 5000,
+    }
+
+
+@pytest.mark.parametrize("create", [True, False])
+def test_a_file_that_is_not_a_database_is_an_error_and_leaves_no_open_connection(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, create: bool
+) -> None:
+    opened: list[sqlite3.Connection] = []
+    closed: list[sqlite3.Connection] = []
+
+    class Watched(sqlite3.Connection):
+        def close(self) -> None:
+            closed.append(self)
+            super().close()
+
+    plain_connect = sqlite3.connect
+
+    def watched_connect(*args: object, **options: object) -> sqlite3.Connection:
+        opened.append(plain_connect(*args, factory=Watched, **options))  # type: ignore[arg-type, call-overload]
+        return opened[-1]
+
+    monkeypatch.setattr(migrate.sqlite3, "connect", watched_connect)
+    path = tmp_path / "pai.sqlite3"
+    path.write_bytes(b"not a database at all " * 200)
+    with pytest.raises(sqlite3.DatabaseError):
+        connect(path, create=create)
+    assert opened and closed == opened

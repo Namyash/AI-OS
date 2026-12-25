@@ -7,6 +7,7 @@ weaken the firewall, re-enable host integration, or add remote-access packages.
 from __future__ import annotations
 
 import ast
+import os
 import re
 import subprocess
 import sys
@@ -19,6 +20,8 @@ from tests.bash_support import find_working_bash
 REPO = Path(__file__).resolve().parents[2]
 OS_DIR = REPO / "os"
 BACKEND_DIR = REPO / "backend"
+# Every `bash` on PATH is tried, not just the first: on Windows the first can be the WSL launcher with no distribution.
+BASH = find_working_bash()
 
 # Policy tables (what to forbid/require), not facts about any one image.
 FORBIDDEN_PACKAGES = {
@@ -31,7 +34,6 @@ FORBIDDEN_PACKAGES = {
     "open-vm-tools-desktop",
     "virtualbox-guest-x11",
     "virtualbox-guest-utils",
-    "vmhgfs-fuse",
     # A root daemon that hands the display and input devices to a group. The kiosk takes its seat from logind, so a
     # second way to the same devices must not be on the image (libseat1 only recommends it: systemd satisfies it).
     "seatd",
@@ -40,7 +42,11 @@ FORBIDDEN_PACKAGES = {
     "os-prober",
 }
 REQUIRED_PACKAGES = {"nftables", "apparmor", "cryptsetup", "systemd-sysv"}
-HOST_INTEGRATION_MODULES = {"vboxsf"}
+# Programs that share files with the host without a kernel module, through FUSE. Debian ships them inside open-vm-tools,
+# not as packages of their own, so they are kept off the image by path.
+HOST_SHARING_PROGRAMS = {"/usr/bin/vmhgfs-fuse", "/usr/bin/vmware-hgfsclient", "/usr/bin/vmware-vmblock-fuse"}
+# Every way a hypervisor can share a host folder with the guest (VirtualBox, VMware, QEMU/KVM over 9p and virtio-fs).
+HOST_INTEGRATION_MODULES = {"vboxsf", "vmhgfs", "9p", "9pnet", "9pnet_virtio", "virtiofs"}
 # systemd-resolved settings that must hold: LLMNR and multicast DNS answer the local network on wildcard sockets.
 RESOLVED_REQUIRED = {"LLMNR": {"no"}, "MulticastDNS": {"no"}}
 SYSCTL_REQUIRED = {  # key -> acceptable values
@@ -53,6 +59,10 @@ SYSCTL_REQUIRED = {  # key -> acceptable values
     "fs.protected_symlinks": {"1"},
     "fs.protected_hardlinks": {"1"},
 }
+# How the kernel combines "all" with an interface (Documentation/networking/ip-sysctl.rst). For these IPv4 settings one
+# yes is enough; on IPv6 the interface alone decides, except for the settings "all" hands on to every interface.
+IPV4_ONE_YES_IS_ENOUGH = {"accept_redirects", "send_redirects", "secure_redirects", "shared_media", "proxy_arp"}
+IPV6_HANDED_ON_BY_ALL = {"forwarding", "disable_ipv6"}
 
 
 def _read(path: Path) -> str:
@@ -114,6 +124,45 @@ def test_host_integration_modules_cannot_load() -> None:
     assert blocked >= HOST_INTEGRATION_MODULES
 
 
+SHARING_HOOK = OS_DIR / "security" / "hooks" / "0110-remove-host-sharing.hook.chroot"
+DPKG_CONFIG = Path("etc") / "dpkg" / "dpkg.cfg.d" / "pai-no-host-sharing"
+
+
+def test_dpkg_never_unpacks_the_programs_that_share_files_with_the_host() -> None:
+    lines = _read(OS_DIR / "security" / "rootfs" / DPKG_CONFIG).splitlines()
+    excluded = {line.removeprefix("path-exclude=") for line in lines if line.startswith("path-exclude=")}
+    assert excluded == HOST_SHARING_PROGRAMS
+
+
+@pytest.mark.skipif(BASH is None, reason="no working bash on this machine")
+def test_the_build_deletes_the_copies_that_came_with_the_package_and_nothing_else(tmp_path: Path) -> None:
+    kept = ("/usr/bin/vmtoolsd", "/usr/bin/vmware-toolbox-cmd")
+    for path in (*HOST_SHARING_PROGRAMS - {"/usr/bin/vmware-hgfsclient"}, *kept):  # one of them is already gone
+        file = tmp_path / path.lstrip("/")
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_text("program", encoding="utf-8")
+    config = tmp_path / DPKG_CONFIG
+    config.parent.mkdir(parents=True)
+    config.write_bytes((OS_DIR / "security" / "rootfs" / DPKG_CONFIG).read_bytes())
+
+    done = run_hook(SHARING_HOOK, tmp_path)
+
+    assert done.returncode == 0, done.stderr
+    assert sorted(f"/usr/bin/{file.name}" for file in (tmp_path / "usr" / "bin").iterdir()) == sorted(kept)
+
+
+@pytest.mark.skipif(BASH is None, reason="no working bash on this machine")
+def test_the_build_stops_when_the_list_of_programs_is_missing(tmp_path: Path) -> None:
+    done = run_hook(SHARING_HOOK, tmp_path)
+    assert done.returncode != 0 and "cannot read" in done.stderr
+
+
+def run_hook(hook: Path, root: Path) -> subprocess.CompletedProcess[str]:
+    environment = {**os.environ, "PAI_HOOK_ROOT": root.as_posix()}
+    command = [str(BASH), "--posix", hook.as_posix()]
+    return subprocess.run(command, env=environment, capture_output=True, text=True, check=False)  # noqa: S603
+
+
 def test_no_forbidden_packages() -> None:
     assert _packages() & FORBIDDEN_PACKAGES == set()
 
@@ -170,15 +219,48 @@ def test_no_login_prompt_is_started_on_other_virtual_terminals() -> None:
     assert settings.get("NAutoVTs") == "0"
 
 
-def test_sysctl_hardening_values() -> None:
+def _sysctl_settings() -> dict[str, str]:
     settings: dict[str, str] = {}
     for path in OS_DIR.glob("**/sysctl.d/*.conf"):
         for line in _read(path).splitlines():
             if "=" in (clean := _strip_comment(line)):
                 key, value = (part.strip() for part in clean.split("=", 1))
                 settings[key] = value
+    return settings
+
+
+def test_sysctl_hardening_values() -> None:
+    settings = _sysctl_settings()
     for key, allowed in SYSCTL_REQUIRED.items():
         assert settings.get(key) in allowed, f"{key} = {settings.get(key)!r}, expected one of {allowed}"
+
+
+def test_redirects_are_refused_on_every_interface() -> None:
+    settings = _sysctl_settings()
+    for family in ("ipv4", "ipv6"):
+        for scope in ("all", "default", "*"):
+            assert settings.get(f"net.{family}.conf.{scope}.accept_redirects") == "0", f"{family}, {scope}"
+
+
+def test_a_network_setting_is_not_left_to_all_when_all_alone_does_nothing() -> None:
+    """``conf.all.X = 0`` reads as if it covered every interface; for these settings the kernel still asks each one."""
+    settings = _sysctl_settings()
+    checked = 0
+    for key, value in settings.items():
+        match = re.fullmatch(r"net\.(ipv[46])\.conf\.all\.(\w+)", key)
+        if match is None:
+            continue
+        family, name = match.groups()
+        alone = (
+            name not in IPV6_HANDED_ON_BY_ALL if family == "ipv6" else name in IPV4_ONE_YES_IS_ENOUGH and value == "0"
+        )
+        if alone:
+            checked += 1
+            for scope in ("default", "*"):
+                assert settings.get(f"net.{family}.conf.{scope}.{name}") == value, (
+                    f"{key} has no effect without {scope}"
+                )
+    assert checked, "no such setting was found: this test looked at nothing"
 
 
 def test_resolved_does_not_answer_llmnr_or_multicast_dns() -> None:
@@ -218,7 +300,8 @@ def test_image_sources_use_lf_line_endings() -> None:
 
 
 def _shell_scripts() -> list[Path]:
-    by_name = [p for p in OS_DIR.rglob("*") if p.is_file() and (p.suffix == ".sh" or p.name.endswith(".hook.chroot"))]
+    files = [p for directory in (OS_DIR, REPO / "scripts") for p in directory.rglob("*") if p.is_file()]
+    by_name = [p for p in files if p.suffix == ".sh" or p.name.endswith(".hook.chroot")]
     return sorted([*by_name, *_live_config_components()])
 
 
@@ -229,13 +312,30 @@ def test_shell_scripts_fail_fast(script: Path) -> None:
     assert re.search(r"^set -(e|eu|euo pipefail)\b", text, re.MULTILINE), "must enable errexit"
 
 
-# Every `bash` on PATH is tried, not just the first: on Windows the first can be the WSL launcher with no distribution.
-BASH = find_working_bash()
-
-
 @pytest.mark.skipif(BASH is None, reason="no working bash on this machine")
 @pytest.mark.parametrize("script", _shell_scripts(), ids=lambda p: p.name)
 def test_shell_scripts_parse(script: Path) -> None:
     assert BASH is not None
     result = subprocess.run([BASH, "-n", str(script)], capture_output=True, text=True, check=False)  # noqa: S603
     assert result.returncode == 0, result.stderr
+
+
+KIOSK_ACCOUNT = "pai-ui"
+
+
+def test_the_kiosk_account_may_only_reach_loopback_before_any_rule_can_let_it_out() -> None:
+    _, rules = _chains(_read(NFT_CONF))["output"]
+    drop = f'meta skuid "{KIOSK_ACCOUNT}" oifname != "lo" drop'
+    assert drop in rules, "the output chain has no rule that keeps the kiosk account on loopback"
+    first_accept = next(index for index, rule in enumerate(rules) if rule.endswith("accept"))
+    assert rules.index(drop) < first_accept, "an accept rule comes before the kiosk's drop and could let it out"
+
+
+def test_the_account_the_firewall_names_is_one_the_image_creates_before_the_firewall_loads() -> None:
+    """nft resolves a user name when it loads the ruleset: a missing account would stop the whole ruleset loading, and a
+    machine with no firewall is far worse than one with a rule too few."""
+    sysusers = _read(OS_DIR / "systemd" / "rootfs" / "usr" / "lib" / "sysusers.d" / "pai.conf")
+    created = {
+        parts[1] for line in sysusers.splitlines() if (parts := _strip_comment(line).split()) and parts[0] == "u"
+    }
+    assert KIOSK_ACCOUNT in created

@@ -1,0 +1,9 @@
+# Programs that mount a folder of the host in this machine, or carry files dragged in from it. They are part of
+# open-vm-tools, which is on the image for one thing: a clean shutdown from the hypervisor's own menu. They work through
+# FUSE, so blocking kernel modules (/etc/modprobe.d/pai-no-host-integration.conf) does not stop them.
+#
+# dpkg never unpacks a path listed here, so an upgrade of the package cannot bring them back. The image build deletes the
+# copies that were unpacked before this file was in place (os/security/hooks/0110-remove-host-sharing.hook.chroot).
+path-exclude=/usr/bin/vmhgfs-fuse
+path-exclude=/usr/bin/vmware-hgfsclient
+path-exclude=/usr/bin/vmware-vmblock-fuse

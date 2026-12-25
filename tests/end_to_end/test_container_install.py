@@ -25,9 +25,11 @@ from tests.end_to_end.container_install import (
     install_command,
     main,
     make_media,
+    medium_boot_command,
     parse_firmware_descriptor,
     plan_drive_options,
     plan_medium_command,
+    prepare_firmware,
     read_plan,
     target_drive_options,
 )
@@ -159,6 +161,35 @@ def test_a_uefi_boot_without_a_writable_variable_store_is_refused() -> None:
 def test_both_boots_share_the_machine_the_boot_test_uses() -> None:
     plain = container_boot.machine_options(3072, 2)
     assert disk_boot_command(memory_mib=3072, cpus=2, firmware=None)[: len(plain)] == plain
+
+
+@pytest.mark.parametrize("uefi", [False, True])
+def test_the_medium_is_started_from_the_optical_drive_by_its_own_boot_loader(uefi: bool) -> None:
+    firmware = Firmware(Path("/fw/CODE.fd"), Path("/fw/VARS.fd")) if uefi else None
+    command = medium_boot_command(
+        iso=Path("/iso/live.iso"), memory_mib=3072, cpus=2, firmware=firmware,
+        variables=Path("/work/VARS.fd") if uefi else None, monitor="unix:/work/m",
+    )  # fmt: skip
+    assert command[command.index("-boot") + 1] == "order=d"
+    assert not {"-kernel", "-initrd", "-append"} & set(command), "that would leave the boot loader out"
+    drives = [command[index + 1] for index, word in enumerate(command) if word == "-drive"]
+    assert drives[0] == "file=/iso/live.iso,media=cdrom,readonly=on,format=raw"
+    assert len(drives) == (3 if uefi else 1) and all("pflash" in drive for drive in drives[1:])
+
+
+def test_the_firmware_is_prepared_only_for_uefi_and_must_exist(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    assert prepare_firmware("bios") == (None, None)
+    template = tmp_path / "template.fd"
+    template.write_bytes(b"variables")
+    found = Firmware(tmp_path / "code.fd", template)
+    monkeypatch.setattr(container_install, "WORK_DIR", tmp_path)
+    monkeypatch.setattr(container_install, "find_uefi_firmware", lambda: found)
+    firmware, variables = prepare_firmware("uefi")
+    assert firmware is found and variables is not None and variables != template
+    assert variables.read_bytes() == b"variables"
+    monkeypatch.setattr(container_install, "find_uefi_firmware", lambda: None)
+    with pytest.raises(RuntimeError, match="no UEFI firmware"):
+        prepare_firmware("uefi")
 
 
 # ---- UEFI firmware lookup --------------------------------------------------------------------------------------------

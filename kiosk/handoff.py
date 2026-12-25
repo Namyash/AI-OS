@@ -13,7 +13,6 @@ from __future__ import annotations
 
 import ipaddress
 import json
-import math
 import re
 import time
 import urllib.error
@@ -62,10 +61,21 @@ class Session:
     session_id: str = field(repr=False)
     expires_in: float
     minted_at: float  # wall-clock seconds (time.time) when the reply arrived
+    minted_at_monotonic: float  # the same moment on the clock that is never corrected (time.monotonic)
 
     @property
     def expires_at(self) -> float:
+        """The wall-clock moment written into the cookie: when the browser drops it."""
         return self.minted_at + self.expires_in
+
+    def age(self) -> float:
+        """Seconds since the session was minted, by whichever clock says more.
+
+        Two clocks decide when it ends. The backend counts the time the machine has been running; the browser drops the
+        cookie at a wall-clock moment. They part ways when the wall clock is corrected, and when the machine is
+        suspended (the wall clock moves on, the other one does not), so the session is as old as the older of the two.
+        """
+        return max(time.time() - self.minted_at, time.monotonic() - self.minted_at_monotonic)
 
 
 def parse_endpoint(text: str) -> Endpoint:
@@ -154,7 +164,9 @@ def _fail(message: str) -> NoReturn:
     raise KioskError(message)
 
 
-def _parse_session(body: bytes, minted_at: float) -> Session:
+def _parse_session(body: bytes) -> Session:
+    """The session in the reply that has just arrived."""
+    minted_at, minted_at_monotonic = time.time(), time.monotonic()
     try:
         reply = json.loads(body)
     except ValueError:
@@ -167,9 +179,14 @@ def _parse_session(body: bytes, minted_at: float) -> Session:
         _fail("the backend's session reply has no usable session_id")
     if isinstance(expires_in, bool) or not isinstance(expires_in, int | float):
         _fail("the backend's session reply has no numeric expires_in")
-    if not math.isfinite(expires_in) or not 0 < expires_in <= MAX_SESSION_LIFETIME:
+    if not 0 < expires_in <= MAX_SESSION_LIFETIME:  # false for NaN and infinity too
         _fail("the backend's session reply has an expires_in outside the accepted range")
-    return Session(session_id=session_id, expires_in=float(expires_in), minted_at=minted_at)
+    return Session(
+        session_id=session_id,
+        expires_in=float(expires_in),
+        minted_at=minted_at,
+        minted_at_monotonic=minted_at_monotonic,
+    )
 
 
 def mint_session(endpoint: Endpoint, token: str, *, timeout: float, retry_for: float) -> Session:
@@ -205,9 +222,8 @@ def mint_session(endpoint: Endpoint, token: str, *, timeout: float, retry_for: f
                 raise KioskError(f"cannot reach the backend at {endpoint.origin}: {reason}") from None
             time.sleep(RETRY_INTERVAL)
             continue
-        minted_at = time.time()
         if status != 201:
             raise KioskError(f"the backend answered {SESSION_PATH} with HTTP {status}, expected 201")
         if len(body) > MAX_REPLY_BYTES:
             raise KioskError("the backend's session reply is unreasonably large")
-        return _parse_session(body, minted_at)
+        return _parse_session(body)

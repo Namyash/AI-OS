@@ -26,7 +26,8 @@ pai-kiosk.service          user pai-ui, PAM login session on tty1, PartOf= the b
        SameSite=Strict, host-only, expiry = now + expires_in), Page.navigate to the plain endpoint URL
     5. poll until the page is complete on the backend's origin and the app shell is in it; write /run/pai-ui/ready
     6. supervise: every PAI_KIOSK_STATUS_INTERVAL s look at the status bar (the ready file follows it), renew the
-       session at 80 % of its lifetime (new POST, new cookie), exit non-zero when the browser dies
+       session at 80 % of its lifetime (new POST, new cookie), exit non-zero when the browser dies or the page has
+       shown no app shell for PAI_KIOSK_RENDER_TIMEOUT s (it froze, its process crashed, or it went blank)
 ```
 
 Exit status: 0 only when asked to stop (SIGTERM/SIGINT); 78 for an invalid setting or a missing browser (the unit does not
@@ -47,9 +48,14 @@ Everything else is `PAI_KIOSK_*`; the unit sets none of them, the defaults match
 | `PAI_KIOSK_CHROMIUM` / `PAI_KIOSK_CHROMIUM_FLAGS` | `chromium` / none | Browser executable; extra flags (shell-style quoting) appended after the fixed ones |
 | `PAI_KIOSK_HANDOFF_TIMEOUT` | 60 s | Backend files to appear; also how long a refused connection is retried |
 | `PAI_KIOSK_REQUEST_TIMEOUT` | 10 s | One HTTP request |
-| `PAI_KIOSK_BROWSER_TIMEOUT` | 60 s | One DevTools command; the page to appear |
-| `PAI_KIOSK_RENDER_TIMEOUT` | 120 s | Page load and app shell. Generous on purpose: software CPU emulation (the QEMU boot test) starts Chromium many times slower than hardware |
+| `PAI_KIOSK_BROWSER_TIMEOUT` | 240 s | One DevTools command; the page to appear |
+| `PAI_KIOSK_RENDER_TIMEOUT` | 240 s | Page load and app shell; later, how long the shell may be gone from a running page before the kiosk is started again |
 | `PAI_KIOSK_STATUS_INTERVAL` | 5 s | Pause between two looks at the running page |
+
+The browser and the render limit are generous on purpose. When one of them is reached the kiosk starts again from zero, so a machine
+whose healthy start takes longer would never show anything. Measured on 2026-12-24 with the real Chromium and a limited share of one processor core:
+the page was there after 23 s with the whole core, 166 s with 15 %, 211 s with 8 % and 300 s with 5 % of it. With the earlier
+limits (60 s and 120 s) the last two never came up.
 
 ## Readiness: the contract with the frontend
 
@@ -127,7 +133,7 @@ shell rendered and the renderers were sandboxed (own user namespace, seccomp mod
 | `ProcSubset` | `all` | `pid` makes the browser exit at start |
 | `RestrictNamespaces` | `user pid net` | `user pid`, `user net` and the baseline `yes` all end in "No usable sandbox" |
 | `MemoryDenyWriteExecute` | `no` | `yes`: the browser starts but never renders (V8) |
-| `SystemCallFilter` | `@system-service @sandbox chroot`, `SystemCallErrorNumber=EPERM` | The baseline's `~@privileged` removes `chroot`, which the sandbox setup calls: "No usable sandbox". Without `chroot` the browser exits at once. Still an allow list. `mincore` and `pkey_alloc` stay denied (harmless EPERM log lines) |
+| `SystemCallFilter` | `@system-service @sandbox chroot mincore`, `SystemCallErrorNumber=EPERM` | The baseline's `~@privileged` removes `chroot`, which the sandbox setup calls: "No usable sandbox". Without `chroot` the browser exits at once. Still an allow list. `mincore` is allowed for the log's sake: the browser asks every few minutes which of its own memory is loaded, and each refusal is an error line (140 of the 166 lines it wrote in seven minutes; none with the call allowed). Since Linux 5.2 the call tells nothing about files the caller could not write to. `LogFilterPatterns=` cannot do it: it does not reach a login session (measured). `pkey_alloc` stays denied |
 | `RestrictAddressFamilies` | adds `AF_NETLINK` | libudev's uevent socket (cage's DRM and libinput backends). Chromium alone did not need it (`navigator.onLine` true without it). Stated from libudev, not measured headless |
 | `IPAddressDeny`/`IPAddressAllow` | **not set** | See the next section |
 | `DevicePolicy`/`DeviceAllow` | **not set** | See the next section |
@@ -147,19 +153,18 @@ With `PAMName=` logind moves the session's processes out of the unit's cgroup in
 properties on a plain service and on one with `PAMName=login`: `IPAddressDeny=any` made `connect()` to an outside address time
 out in the first and succeed in the second; `DevicePolicy=closed` refused `/dev/fuse` in the first and allowed it in the
 second. So the unit sets neither, and a test fails if one is added: they would look like controls and do nothing. Egress is
-confined by the system firewall (nftables output policy drop, loopback only) and by the browser's managed policy. **Follow-up
-for the firewall (`os/security`, not touched here):** a `meta skuid` rule that lets `pai-ui` reach loopback only, which the
-threat model's T4 already plans.
+confined by the system firewall (nftables output policy drop, loopback only) and by the browser's managed policy. **Done since
+(`os/security/rootfs/etc/nftables.conf`):** a `meta skuid` rule lets `pai-ui` reach loopback only, ahead of every accept in the output
+chain; the booted image loads it and the kiosk still comes up.
 
 ### tty1 and the live image's autologin
 
 `hooks/0300-enable-pai-kiosk.hook.chroot` enables the unit and masks `getty@tty1.service`. live-config's getty generator
 writes an autologin drop-in for `getty@tty1` to `getty@tty6` at boot; a masked unit ignores its drop-ins (checked with the
 generator's file in place), so the kiosk owns tty1 and the autologin cannot start there. Serial consoles are other units
-(`serial-getty@ttyS0`), untouched. **Not closed:** `getty@tty2` to `tty6` still get live-config's autologin, so someone at the
-VM's keyboard can switch to a shell (cage runs without `-s`, but the kernel's VT switching is not disabled). That is risk R16
-as documented; closing it means masking those gettys or the kernel parameter `live-config.nottyautologin`, a decision for
-the image build and the boot harness (which compares kernel arguments).
+(`serial-getty@ttyS0`), untouched. **Closed since:** logind starts no login prompt on `tty2` to
+`tty6` (`os/security/rootfs/etc/systemd/logind.conf.d/10-pai-no-login-prompts.conf`), where live-config's autologin would hand out a
+shell to whoever is at the keyboard (risk R16). A test reads that setting; switching terminals on a booted image has not been tried.
 
 `seatd` (a root daemon libseat1 can pull in) is not installed with systemd present (the dependency is satisfied by
 `systemd`); the integration test and `FORBIDDEN_PACKAGES` keep it that way.
@@ -178,9 +183,9 @@ trees, `index.html` required in the frontend build. The builder image gains Debi
 
 | What | Command | Result on this machine |
 |---|---|---|
-| Unit tests (fake HTTP backend, fake Chromium on the real pipe protocol) | `python -m pytest -q kiosk` | Windows: 279 passed, 60 skipped (POSIX only: spawn, profile modes, launcher subprocesses). Debian 13 container: **339 passed**, none skipped |
-| Image policy: units, packages, assembly, build scripts | `python -m pytest -q tests/security` | with `kiosk`: Windows 656 passed, 67 skipped; Debian 13 container (root): **723 passed**, none skipped |
-| Integration, no virtual machine | `bash kiosk/tests/integration/run.sh` | RESULT PASS (every check below), 226 s of which 207 s are `apt` |
+| Unit tests (fake HTTP backend, fake Chromium on the real pipe protocol) | `python -m pytest -q kiosk` | Part of `scripts/test/run-offline.sh`; the numbers of the last run are in [DEVELOPMENT_STATUS](../../DEVELOPMENT_STATUS.md). On Windows about 60 are skipped (POSIX only: spawn, profile modes, launcher subprocesses) |
+| Image policy: units, packages, assembly, build scripts | `python -m pytest -q tests/security` | The same |
+| Integration, no virtual machine | `bash kiosk/tests/integration/run.sh` | RESULT PASS (19 checks, 2026-12-24), 162 s of which most are `apt` |
 | Mutation check on a scratch copy | (not committed; described below) | 33 of 35 killed at first; the 2 survivors were weak tests, strengthened, then killed: 35 of 35 |
 
 `kiosk/tests/` plays the backend with a real HTTP server and Chromium with `fake_chromium.py`, started exactly like the real
@@ -220,11 +225,11 @@ mutations re-run: killed. The runner is a throw-away script; to repeat the idea,
 Real backend as `pai`, real built frontend (built in the builder image from a copy of `frontend/`), real launcher under
 headless cage as `pai-ui`, real Chromium 156 with its sandbox, cage 0.2.0:
 
-* backend published endpoint and token 0.7 s after start; launcher started to readiness file 1.1 s; the DevTools timeline had
-  the cookie installed 0.48 s and the navigation 0.56 s after the launcher's first command; stop took 1.1 s.
+* backend published endpoint and token 0.6 s after start; launcher started to readiness file 1.2 s; the DevTools timeline had
+  the cookie installed 0.50 s and the navigation 0.67 s after the launcher's first command; stop took 1.3 s.
 * status bar text in the readiness file: `Backend connected Version 0.0.1`.
 * scan of `/proc/*/cmdline` and `/proc/*/environ` as root: 23 processes, 0 findings for the bearer token and the session id.
-* 20 listed packages install as 336 packages, 930 MiB (this container has no kernel, live-boot or VM tools).
+* 28 listed packages install as 353 packages, 970 MiB (this container has no kernel, live-boot or VM tools).
 
 ### Size of the new packages
 
@@ -240,10 +245,16 @@ under `/opt/pai` adds 84 KiB (kiosk) and 320 KiB (frontend).
 ## Operating notes
 
 * Logs: `journalctl -t pai-kiosk` (see above). Readiness: `cat /run/pai-ui/ready`.
-* `Restart=on-failure`: a browser that dies, a backend that restarts (`PartOf=`), a session that cannot be renewed after it
-  expired, all end the launcher with status 1 and a fresh handoff follows. A wrong setting ends with 78 and stays down.
+* `Restart=on-failure`: a browser that dies, a page without its shell for `PAI_KIOSK_RENDER_TIMEOUT` in a row, a backend that
+  restarts (`PartOf=`), a session that cannot be renewed after it expired, all end the launcher with status 1 and a fresh
+  handoff follows. A wrong setting ends with 78 and stays down. A new browser during an installation does no harm: the page
+  shows whatever the installer says it is doing.
 * Session lifetime is the backend's (`PAI_SESSION_TTL`, 12 h); the launcher renews at 80 % and keeps the old session while
-  renewal fails.
+  renewal fails. Two clocks decide when a session ends (the backend counts running time, the browser drops the cookie at a
+  wall-clock time), so it is renewed by whichever says it is older: a wall clock that is set back does not delay the
+  renewal, and after a night in suspend a new cookie is there within seconds.
+* A stop request during the clean-up does not cut it short: the browser is always stopped, also when the readiness file
+  cannot be written.
 
 ## What was not verified
 

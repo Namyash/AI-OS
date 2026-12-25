@@ -9,7 +9,15 @@ function renderApp(fetch: FetchLike) {
   return render(<App client={makeClient(fetch)} />);
 }
 
-const healthy: FetchLike = async () => jsonResponse(HEALTH_BODY);
+/** An installed system whose backend is up: there is no installer to ask. */
+const healthy: FetchLike = async (url) =>
+  jsonResponse(new URL(url).pathname === '/v1/install/state' ? { available: false } : HEALTH_BODY);
+
+/** The page of an installed system, once it knows that it is one. */
+async function renderInstalledSystem(): Promise<HTMLElement> {
+  renderApp(healthy);
+  return screen.findByRole('main', { name: 'Conversation' });
+}
 
 describe('App shell: truthful state', () => {
   it('shows the backend as connected, with its version, once /health answers', async () => {
@@ -44,7 +52,7 @@ describe('App shell: truthful state', () => {
       ),
     ).toBeInTheDocument();
     expect(screen.queryByText('Backend connected')).not.toBeInTheDocument();
-    // Nothing is retried after a 401: one health check and one question to the installer, each asked once.
+    // A 401 is not hammered: one health check and one question to the installer; the next ones come much later.
     const asked = fetch.mock.calls.map(([url]) => new URL(url).pathname);
     expect(asked.filter((path) => path === '/health')).toHaveLength(1);
     expect(asked.filter((path) => path === '/v1/install/state')).toHaveLength(1);
@@ -71,6 +79,44 @@ describe('App shell: truthful state', () => {
     expect(header.getByRole('heading', { level: 1, name: 'Private AI OS' })).toBeInTheDocument();
     expect(header.getByText('No model loaded')).toBeInTheDocument();
     expect(header.getByText('Model support is not part of this build yet.')).toBeInTheDocument();
+  });
+});
+
+describe('App shell: before the backend has said what this system is', () => {
+  it('claims neither: not that the assistant is missing, and not that there is something to install', async () => {
+    const backend = fakeInstallBackend();
+    let answer = () => {};
+    const slow: FetchLike = async (url, init) => {
+      if (new URL(url).pathname === '/v1/install/state') {
+        await new Promise<void>((resolve) => {
+          answer = resolve;
+        });
+      }
+      return backend.fetch(url, init);
+    };
+    renderApp(slow);
+
+    expect(await screen.findByText('Backend connected')).toBeInTheDocument();
+    const main = screen.getByRole('main', { name: 'Starting' });
+    expect(main).toHaveTextContent('Starting. On a slow computer this takes a moment.');
+    expect(document.body.textContent).not.toMatch(/assistant is not available|install/i);
+
+    answer();
+    expect(await screen.findByRole('main', { name: 'Installation' })).toBeInTheDocument();
+    expect(main).not.toBeInTheDocument();
+  });
+
+  it('goes on asking when the installer does not answer the first time', async () => {
+    const backend = fakeInstallBackend();
+    let failures = 1;
+    renderApp((url, init) =>
+      new URL(url).pathname === '/v1/install/state' && failures-- > 0
+        ? Promise.reject(new TypeError('Failed to fetch'))
+        : backend.fetch(url, init),
+    );
+
+    expect(screen.getByRole('main', { name: 'Starting' })).toBeInTheDocument();
+    expect(await screen.findByRole('main', { name: 'Installation' })).toBeInTheDocument();
   });
 });
 
@@ -109,16 +155,16 @@ describe('App shell: the install wizard', () => {
 });
 
 describe('App shell: conversation and composer', () => {
-  it('says in the conversation area that the assistant is not available yet, and why', () => {
-    renderApp(healthy);
+  it('says in the conversation area that the assistant is not available yet, and why', async () => {
+    await renderInstalledSystem();
 
     const main = within(screen.getByRole('main', { name: 'Conversation' }));
     expect(main.getByRole('heading', { level: 2, name: 'The assistant is not available yet.' })).toBeInTheDocument();
     expect(main.getByText(/no model to talk to/)).toBeInTheDocument();
   });
 
-  it('promises no guarantee that this build does not have: approvals, where data lives, what runs where', () => {
-    renderApp(healthy);
+  it('promises no guarantee that this build does not have: approvals, where data lives, what runs where', async () => {
+    await renderInstalledSystem();
 
     // There is no approval flow, storage, memory or model runtime yet. Wording like this may appear once the feature
     // exists and a test exercises it (THREAT_MODEL section 3, PHASE1_PLAN definition of done), not before.
@@ -129,8 +175,8 @@ describe('App shell: conversation and composer', () => {
     expect(visibleText).toContain('The assistant is not available yet.'); // the page was rendered and read
   });
 
-  it('disables the message box and the send button and shows why', () => {
-    renderApp(healthy);
+  it('disables the message box and the send button and shows why', async () => {
+    await renderInstalledSystem();
 
     const box = screen.getByRole('textbox', { name: 'Message' });
     expect(box).toBeDisabled();
@@ -139,8 +185,8 @@ describe('App shell: conversation and composer', () => {
     expect(box).toHaveAccessibleDescription('Messaging is off until a model is loaded.');
   });
 
-  it('cannot be focused, so nothing can be typed or sent, while disabled', () => {
-    renderApp(healthy);
+  it('cannot be focused, so nothing can be typed or sent, while disabled', async () => {
+    await renderInstalledSystem();
     const box = screen.getByRole('textbox', { name: 'Message' });
     const send = screen.getByRole('button', { name: 'Send' });
 
@@ -153,8 +199,8 @@ describe('App shell: conversation and composer', () => {
     expect(box).toHaveValue('');
   });
 
-  it('offers nothing for features that do not exist: no navigation, links, settings or extra controls', () => {
-    renderApp(healthy);
+  it('offers nothing for features that do not exist: no navigation, links, settings or extra controls', async () => {
+    await renderInstalledSystem();
 
     expect(screen.queryByRole('navigation')).not.toBeInTheDocument();
     expect(screen.queryAllByRole('link')).toHaveLength(0);
@@ -162,8 +208,8 @@ describe('App shell: conversation and composer', () => {
     expect(screen.getAllByRole('textbox')).toHaveLength(1);
   });
 
-  it('has one landmark for each part of the shell, and a named status region', () => {
-    renderApp(healthy);
+  it('has one landmark for each part of the shell, and a named status region', async () => {
+    await renderInstalledSystem();
 
     expect(screen.getByRole('banner')).toBeInTheDocument();
     expect(screen.getByRole('main')).toBeInTheDocument();

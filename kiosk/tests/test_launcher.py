@@ -15,7 +15,7 @@ import time
 import pytest
 
 from kiosk.errors import EXIT_CONFIG, EXIT_FAILURE
-from kiosk.tests.support import Rig, posix_only, wait_until
+from kiosk.tests.support import HANG_TIMEOUT, Rig, is_running, posix_only, wait_until
 
 pytestmark = posix_only
 
@@ -162,24 +162,25 @@ def test_asked_to_stop_it_exits_cleanly_and_leaves_no_readiness_file_or_browser(
 
 def test_asked_to_stop_while_still_waiting_for_the_backend_it_exits_promptly(rig: Rig) -> None:
     run = rig.launch(PAI_KIOSK_HANDOFF_TIMEOUT="60")  # nothing published
-    time.sleep(0.5)
+    wait_until(lambda: "waiting for the backend" in run.log, what="the launcher to start waiting")
     started = time.monotonic()
     assert run.stop() == 0
-    assert time.monotonic() - started < 5
+    assert time.monotonic() - started < HANG_TIMEOUT
 
 
 def test_a_stale_readiness_file_is_removed_before_anything_else(rig: Rig) -> None:
     rig.ready_file.parent.mkdir(parents=True)
     rig.ready_file.write_text('{"state":"ready"}', encoding="utf-8")
-    run = rig.launch()  # no backend files: it fails after the handoff timeout
-    wait_until(lambda: not rig.ready_file.exists(), 5, "the stale file to be removed")
-    assert run.wait() == EXIT_FAILURE
+    run = rig.launch()  # no backend files: it waits for them
+    wait_until(lambda: not rig.ready_file.exists(), what="the stale file to be removed")
+    assert run.process.poll() is None, "it is removed at the start, not when the launcher gives up"
+    assert run.stop() == 0
 
 
 def test_the_session_is_renewed_before_it_expires_with_a_new_cookie(rig: Rig) -> None:
-    rig.backend.ttl = 3
+    rig.backend.ttl = 10
     rig.launch_healthy()
-    wait_until(lambda: len(rig.commands("Storage.setCookies")) >= 2, 15, "a second cookie")
+    wait_until(lambda: len(rig.commands("Storage.setCookies")) >= 2, what="a second cookie")
 
     first, second = (c["params"]["cookies"][0] for c in rig.commands("Storage.setCookies")[:2])
     assert len(rig.backend.posts()) >= 2
@@ -194,9 +195,8 @@ def test_a_session_that_expires_without_having_been_renewed_ends_the_run(rig: Ri
     rig.backend.ttl = 2
     rig.backend.fail_mint_from = 2  # the first mint works, every renewal fails
     run = rig.launch_healthy()
-    assert run.wait(timeout=20) == EXIT_FAILURE
-    assert "session expired and could not be renewed" in run.log
-    assert "renewal failed, will retry" in run.log, "it must keep the old session while it can"
+    assert run.wait() == EXIT_FAILURE
+    assert "session expired and could not be renewed" in run.log  # that it retries first: test_supervision.py
     assert_not_claiming_ready(rig)
 
 
@@ -263,12 +263,34 @@ def test_a_browser_that_dies_while_running_fails_the_run_with_its_status(rig: Ri
     assert rig.ready()["state"] == "not-ready", "a dead browser must not leave 'ready' behind, and says so"
 
 
+@pytest.mark.parametrize(
+    ("mode", "why"), [("freeze", "no reply from the browser"), ("shell-disappears", "the app shell is not in the page")]
+)
+def test_a_page_that_stops_working_ends_the_run_so_that_it_is_started_again(rig: Rig, mode: str, why: str) -> None:
+    """The browser is alive, so nothing else would notice; nobody at a kiosk can press reload."""
+    rig.mode, rig.after = mode, 2
+    run = rig.launch_healthy(PAI_KIOSK_RENDER_TIMEOUT="5")
+    assert run.wait() == EXIT_FAILURE, "a failure is what makes the service manager start the kiosk again"
+    assert "the app shell has been gone for 5 s" in run.log and why in run.log
+    assert_not_claiming_ready(rig)
+    (start,) = rig.browser_entries("start")
+    assert not is_running(start["pid"]), "the broken browser must not stay behind"
+
+
+def test_a_page_that_is_back_at_the_next_look_is_left_alone(rig: Rig) -> None:
+    rig.mode, rig.after = "shell-blinks", 2
+    run = rig.launch_healthy()
+    wait_until(lambda: len(rig.commands("Runtime.evaluate")) >= 6, what="a few more looks")
+    assert run.process.poll() is None and rig.ready()["state"] == "ready"
+    assert "the app shell is not in the page" in run.log
+
+
 def test_a_browser_that_never_opens_a_page_fails_the_run_after_the_bound(rig: Rig) -> None:
     rig.mode = "no-page"
     rig.publish()
-    run = rig.launch(PAI_KIOSK_BROWSER_TIMEOUT="1")
+    run = rig.launch(PAI_KIOSK_BROWSER_TIMEOUT="5")
     assert run.wait() == EXIT_FAILURE
-    assert "opened no page within 1 s" in run.log
+    assert "opened no page within 5 s" in run.log
 
 
 def test_a_browser_that_never_answers_fails_the_run_after_the_bound(rig: Rig) -> None:
@@ -278,7 +300,7 @@ def test_a_browser_that_never_answers_fails_the_run_after_the_bound(rig: Rig) ->
     run = rig.launch(PAI_KIOSK_BROWSER_TIMEOUT="1")
     assert run.wait() == EXIT_FAILURE
     assert "no reply from the browser within 1 s" in run.log
-    assert time.monotonic() - started < 15
+    assert time.monotonic() - started < HANG_TIMEOUT
 
 
 def test_a_browser_that_answers_with_garbage_fails_the_run(rig: Rig) -> None:
@@ -319,17 +341,16 @@ def test_a_navigation_the_browser_refuses_fails_the_run_with_its_reason(rig: Rig
 def test_a_page_without_a_valid_session_is_reported_not_ready_and_fails_the_run(rig: Rig) -> None:
     rig.backend.reject_sessions = True  # the page load is answered 401: the shell never appears
     rig.publish()
-    run = rig.launch(PAI_KIOSK_RENDER_TIMEOUT="1")
-    wait_until(lambda: run.process.poll() is not None, 15, "the launcher to give up")
-    assert run.process.returncode == EXIT_FAILURE
-    assert "app shell did not render within 1 s" in run.log
+    run = rig.launch(PAI_KIOSK_RENDER_TIMEOUT="3")
+    assert run.wait() == EXIT_FAILURE
+    assert "app shell did not render within 3 s" in run.log
     assert "the app shell is not in it" in run.log
 
 
 def test_the_not_ready_record_survives_the_launcher_so_the_self_check_can_say_why(rig: Rig) -> None:
     rig.mode = "no-shell"
     rig.publish()
-    run = rig.launch(PAI_KIOSK_RENDER_TIMEOUT="1")
+    run = rig.launch(PAI_KIOSK_RENDER_TIMEOUT="3")
     assert run.wait() == EXIT_FAILURE
     ready = rig.ready()
     assert (ready["state"], ready["shell_rendered"], ready["status_bar"]) == ("not-ready", False, None)
@@ -338,7 +359,7 @@ def test_the_not_ready_record_survives_the_launcher_so_the_self_check_can_say_wh
 def test_a_page_on_another_origin_is_not_accepted_as_the_ui(rig: Rig) -> None:
     rig.mode = "wrong-origin"
     rig.publish()
-    run = rig.launch(PAI_KIOSK_RENDER_TIMEOUT="1")
+    run = rig.launch(PAI_KIOSK_RENDER_TIMEOUT="3")
     assert run.wait() == EXIT_FAILURE
     assert "not on the backend's origin" in run.log
 

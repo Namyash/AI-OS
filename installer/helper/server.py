@@ -15,6 +15,7 @@ import socket
 import struct
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
+from time import monotonic
 
 from installer.helper.protocol import MAX_REQUEST_BYTES, Dispatcher
 from installer.log import LOGGER_NAME
@@ -60,10 +61,19 @@ class ConnectionPolicy:
 
 
 def read_request(connection: socket.socket) -> bytes | None:
-    """One line (without the newline), or None when the caller sent too much, too slowly, or nothing."""
+    """One line (without the newline), or None when the caller sent too much, too slowly, or nothing.
+
+    The deadline is for the whole request. A deadline per read would let a caller that sends one byte now and then hold
+    the only connection there is.
+    """
+    deadline = monotonic() + CLIENT_TIMEOUT_SECONDS
     buffer = bytearray()
     while len(buffer) <= MAX_REQUEST_BYTES:
+        remaining = deadline - monotonic()
+        if remaining <= 0:
+            return None
         try:
+            connection.settimeout(remaining)
             chunk = connection.recv(4096)
         except OSError:  # includes the deadline
             return None
@@ -79,14 +89,15 @@ def read_request(connection: socket.socket) -> bytes | None:
 def serve_connection(connection: socket.socket, dispatcher: Dispatcher, policy: ConnectionPolicy) -> None:
     """Answer one connection, then close it. Never raises: one bad caller must not stop the service."""
     try:
-        connection.settimeout(CLIENT_TIMEOUT_SECONDS)
         if not policy.permits(connection):
             log.warning("a connection from an account that is not allowed was dropped")
             return
         request = read_request(connection)
         if request is None:
             return
-        connection.sendall(dispatcher.handle(request))
+        answer = dispatcher.handle(request)
+        connection.settimeout(CLIENT_TIMEOUT_SECONDS)
+        connection.sendall(answer)
     except OSError as exc:
         log.info("a connection ended early: %s", type(exc).__name__)
     finally:

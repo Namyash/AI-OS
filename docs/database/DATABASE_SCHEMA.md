@@ -1,11 +1,20 @@
 # Database Schema
 
-The authoritative DDL is [`backend/database/migrations/0001_initial.sql`](../../backend/database/migrations/0001_initial.sql);
-this document explains it and does not duplicate it. Tests: `backend/tests/database/test_schema.py`.
+The authoritative DDL is the files in [`backend/database/migrations/`](../../backend/database/migrations/); this document explains them
+and does not duplicate them. Tests: `backend/tests/database/` (`test_schema_rules.py` holds one valid row for every table and one broken
+row for every rule, and fails when a new table or `CHECK` has none).
+
+| Migration | Adds |
+|---|---|
+| `0001_initial` | The tables, search indexes and rules below. |
+| `0002_audit_no_replace` | Closes a way around the append-only audit log: `INSERT OR REPLACE` removed the old row without running the delete trigger. |
 
 ## Conventions
 
-- SQLite, WAL journal, `synchronous=FULL`, `foreign_keys=ON` (set by `migrate.connect`; a connection without it is a bug).
+- SQLite, WAL journal, `synchronous=FULL`, `foreign_keys=ON`, `recursive_triggers=ON` (set by `migrate.connect`; a connection without them is
+  a bug). The last one makes delete triggers run for a row that `INSERT OR REPLACE` displaces; without it the search index keeps the old text and
+  SQLite reports the file as malformed.
+- Only the migration at start creates the file. Everything that merely reads opens it with `connect(path, create=False)`.
 - `STRICT` tables; ids are TEXT (UUIDv7/ULID, time-sortable); timestamps are INTEGER unix milliseconds UTC.
 - JSON columns carry `json_valid()` checks. Full-text search uses FTS5 external-content tables kept in sync by triggers.
 - Vectors are **not** stored here: they live in the `VectorStore` and are rebuildable. `chunk_embeddings` / `memory_embeddings`
@@ -33,7 +42,7 @@ this document explains it and does not duplicate it. Tests: `backend/tests/datab
 | Level ≥ 3 executions, and level ≥ 2 executions in a tainted turn, reference an approval | `CHECK` on `tool_executions` |
 | An approval that was used cannot be deleted | `ON DELETE RESTRICT` from `tool_executions.approval_id` |
 | Uncertain model-inferred memory is never an active fact | `CHECK` on `memories` (active needs confidence ≥ 0.7 or user confirmation) |
-| Audit rows cannot be updated or deleted | `BEFORE UPDATE/DELETE` triggers on `security_events` |
+| Audit rows cannot be updated, deleted or replaced, whatever settings the connection has | `BEFORE UPDATE/DELETE/INSERT` triggers on `security_events` |
 | Deleting a source never silently deletes derived memory | `ON DELETE SET NULL` + `memory_sources.source_label` snapshot |
 
 The database is a backstop. The application must enforce the same rules first; these constraints make a bug fail loudly

@@ -1,0 +1,19 @@
+#!/bin/sh
+# Runs inside the image chroot at build time: delete the host file-sharing programs that a package brought along.
+#
+# Which ones is written in one place, /etc/dpkg/dpkg.cfg.d/pai-no-host-sharing, with the reason. dpkg applies that file only
+# when it unpacks a package, and live-build installs the packages before it copies the overlay, so the first copies are
+# deleted here. A path that is not there is fine: the package may stop shipping it.
+#
+# Test-only: PAI_HOOK_ROOT is a prefix for the files below, so tests/security/test_os_hardening.py can run this on a tree.
+set -eu
+ROOT="${PAI_HOOK_ROOT:-}"
+CONFIG="$ROOT/etc/dpkg/dpkg.cfg.d/pai-no-host-sharing"
+
+[ -r "$CONFIG" ] || {
+    echo "ERROR: cannot read $CONFIG" >&2
+    exit 1
+}
+sed -n 's/^path-exclude=//p' "$CONFIG" | while IFS= read -r path; do
+    rm -f -- "$ROOT$path"
+done

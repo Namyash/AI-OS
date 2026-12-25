@@ -40,6 +40,10 @@ class VerificationError(InstallerError):
     """A result was checked after a step and does not match the design."""
 
 
+class ProgressLost(InstallerError):
+    """Nobody reads the progress events any more, so nobody could be shown the recovery key: the run must not go on."""
+
+
 class CommandError(InstallerError):
     """A command exited non-zero or could not run. ``argv`` never holds a secret: secrets travel on stdin only."""
 

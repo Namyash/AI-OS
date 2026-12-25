@@ -317,6 +317,10 @@ class Driver:
             self.sleep(self.poll_s)
 
 
+# The first page of a machine that was just started: its whole boot, then the kiosk's start with all its limits.
+FIRST_PAGE_TIMEOUT_S = 2400.0
+
+
 @dataclass(frozen=True)
 class Stage:
     name: str
@@ -381,7 +385,7 @@ def wizard_stages(
         driver.keys("tab", "ret")
 
     return [
-        Stage("disk", "Choose the disk to install on", choose_disk),
+        Stage("disk", "Choose the disk to install on", choose_disk, timeout_s=FIRST_PAGE_TIMEOUT_S),
         Stage("account", "Name the account and the computer", name_the_account),
         Stage("passphrase", "Choose the passphrase", choose_the_passphrase),
         Stage("review", "Check, then install", confirm),
@@ -399,7 +403,23 @@ def wizard_stages(
     ]
 
 
-def installed_stages(passphrase: str, boot_timeout_s: float = 2400.0) -> list[Stage]:
+def start_menu_stages(boot_timeout_s: float = FIRST_PAGE_TIMEOUT_S) -> list[Stage]:
+    """What a person sees who starts the medium: its own menu, which waits for Enter, then the installer. The menu is
+    ISOLINUX's under BIOS and GRUB's under UEFI; both offer the fail-safe mode as the second entry."""
+
+    def choose_the_first_entry(driver: Driver) -> None:
+        driver.keys("ret")
+
+    def installer_is_up(driver: Driver) -> None:
+        driver.wait_for("Backend connected", 300, stage="installer")
+
+    return [
+        Stage("menu", "fail-safe mode", choose_the_first_entry),
+        Stage("installer", "Choose the disk to install on", installer_is_up, timeout_s=boot_timeout_s),
+    ]
+
+
+def installed_stages(passphrase: str, boot_timeout_s: float = FIRST_PAGE_TIMEOUT_S) -> list[Stage]:
     """What a person does at the first start of the installed system: type the passphrase at the unlock prompt (on the
     screen: the installed kernel line has no serial console, as a real one has none), then wait for the assistant.
 
@@ -501,14 +521,11 @@ def run_wizard(args: argparse.Namespace) -> int:
             process.wait()
 
 
-def run_installed(args: argparse.Namespace) -> int:
-    """Boots the installed disk through its own GRUB and types the passphrase at the unlock prompt it shows."""
-    settings = json.loads(WIZARD_INPUT.read_text(encoding="utf-8"))
+def drive_to_the_last_page(label: str, command: Sequence[str], stages: Sequence[Stage]) -> int:
+    """Starts QEMU, walks `stages` on its screen, and switches it off. `label` names the run on the console and in the
+    names of its pictures."""
     SHOTS_DIR.mkdir(parents=True, exist_ok=True)
-    command = _install.disk_boot_command(
-        memory_mib=args.memory_mib, cpus=args.cpus, firmware=None, monitor=f"unix:{MONITOR_SOCKET},server,nowait"
-    )
-    print(f"[pai-e2e] installed: starting QEMU (monitor on {MONITOR_SOCKET})", flush=True)
+    print(f"[pai-e2e] {label}: starting QEMU (monitor on {MONITOR_SOCKET})", flush=True)
     process = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)  # noqa: S603
     console = _pass_console_through(process)
     try:
@@ -516,22 +533,47 @@ def run_installed(args: argparse.Namespace) -> int:
 
         def save(name: str, ppm: bytes) -> None:
             width, height, rgb = parse_ppm(ppm)
-            (SHOTS_DIR / f"installed-{name}.png").write_bytes(png_bytes(width, height, rgb))
+            (SHOTS_DIR / f"{label}-{name}.png").write_bytes(png_bytes(width, height, rgb))
 
-        driver = Driver(screen=lambda: read_screen(monitor), press=monitor.sendkey, save=save)
-        run_stages(installed_stages(settings["passphrase"], args.boot_timeout), driver)
+        run_stages(stages, Driver(screen=lambda: read_screen(monitor), press=monitor.sendkey, save=save))
         monitor.quit()
         process.wait(timeout=60)
         console.join(10)
-        print("[pai-e2e] installed: done", flush=True)
+        print(f"[pai-e2e] {label}: done", flush=True)
         return 0
     except (StageError, RuntimeError, OSError, ValueError, subprocess.TimeoutExpired) as error:
-        print(f"[pai-e2e] installed: ERROR: {error}", flush=True)
+        print(f"[pai-e2e] {label}: ERROR: {error}", flush=True)
         return 1
     finally:
         if process.poll() is None:
             process.kill()
             process.wait()
+
+
+MONITOR_OPTION = f"unix:{MONITOR_SOCKET},server,nowait"
+
+
+def run_installed(args: argparse.Namespace) -> int:
+    """Boots the installed disk through its own GRUB and types the passphrase at the unlock prompt it shows."""
+    settings = json.loads(WIZARD_INPUT.read_text(encoding="utf-8"))
+    command = _install.disk_boot_command(
+        memory_mib=args.memory_mib, cpus=args.cpus, firmware=None, monitor=MONITOR_OPTION
+    )
+    return drive_to_the_last_page("installed", command, installed_stages(settings["passphrase"], args.boot_timeout))
+
+
+def run_start_menu(args: argparse.Namespace) -> int:
+    """Starts the ISO from the optical drive through its own boot loader, and chooses what its menu offers first."""
+    firmware, variables = _install.prepare_firmware(args.firmware)
+    command = _install.medium_boot_command(
+        iso=args.iso,
+        memory_mib=args.memory_mib,
+        cpus=args.cpus,
+        firmware=firmware,
+        variables=variables,
+        monitor=MONITOR_OPTION,
+    )
+    return drive_to_the_last_page("start-menu", command, start_menu_stages(args.boot_timeout))
 
 
 def look(args: argparse.Namespace) -> int:
@@ -596,7 +638,7 @@ def export_shots() -> int:
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Drive the install wizard of a live ISO under QEMU.")
     modes = parser.add_subparsers(dest="mode", required=True)
-    for name in ("run", "look"):
+    for name in ("run", "look", "start-menu"):
         mode = modes.add_parser(name)
         mode.add_argument("iso", type=Path)
         mode.add_argument("--memory-mib", type=int, required=True)
@@ -604,10 +646,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     modes.choices["run"].add_argument("--install-timeout", type=float, default=5400.0)
     modes.choices["run"].add_argument("--stop-after", default="", help="debugging: stop after this stage")
     modes.choices["look"].add_argument("--seconds", type=float, default=240.0)
+    modes.choices["start-menu"].add_argument("--firmware", choices=("bios", "uefi"), required=True)
+    modes.choices["start-menu"].add_argument("--boot-timeout", type=float, default=FIRST_PAGE_TIMEOUT_S)
     installed = modes.add_parser("boot-installed")
     installed.add_argument("--memory-mib", type=int, required=True)
     installed.add_argument("--cpus", type=int, required=True)
-    installed.add_argument("--boot-timeout", type=float, default=2400.0)
+    installed.add_argument("--boot-timeout", type=float, default=FIRST_PAGE_TIMEOUT_S)
     modes.add_parser("prepare").add_argument("--disk-gib", type=int, required=True)
     modes.add_parser("export-shots")
     args = parser.parse_args(argv)
@@ -617,6 +661,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return export_shots()
     if args.mode == "boot-installed":
         return run_installed(args)
+    if args.mode == "start-menu":
+        return run_start_menu(args)
     return run_wizard(args) if args.mode == "run" else look(args)
 
 

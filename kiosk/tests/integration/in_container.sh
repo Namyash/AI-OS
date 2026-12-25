@@ -36,7 +36,7 @@ if dpkg -s chromium-sandbox >/dev/null 2>&1; then fail "the setuid sandbox helpe
 
 # --- 2. the image's accounts, code, policy ---------------------------------------------------------------------------
 systemd-sysusers "$REPO/os/systemd/rootfs/usr/lib/sysusers.d/pai.conf" >/dev/null 2>&1
-bash "$REPO/os/build/assemble-config.sh" "$REPO/os" "$REPO/backend" "$REPO/kiosk" "$DIST" /tmp/config >/dev/null
+bash "$REPO/os/build/assemble-config.sh" "$REPO/os" "$REPO/backend" "$REPO/kiosk" "$REPO/installer" "$DIST" /tmp/config >/dev/null
 cp -a /tmp/config/includes.chroot/opt/pai /opt/pai
 mkdir -p /etc/chromium
 cp -a /tmp/config/includes.chroot/etc/chromium/. /etc/chromium/
@@ -93,10 +93,17 @@ else
     fail "no readiness file within 60 s"; exit 1
 fi
 python3 - "$READY" <<'PY' && pass "readiness file: ready, shell rendered, status bar says the backend is connected" || fail "readiness file content"
-import json, sys
-ready = json.load(open(sys.argv[1], encoding="utf-8"))
-assert set(ready) == {"version", "state", "shell_rendered", "status_bar", "updated"}, ready
-assert ready["state"] == "ready" and ready["shell_rendered"] is True, ready
+import json, sys, time
+# The file appears as soon as the page stands, which may be before the page has its first answer from the backend; the
+# launcher looks again every PAI_KIOSK_STATUS_INTERVAL seconds.
+deadline = time.monotonic() + 60
+while True:
+    ready = json.load(open(sys.argv[1], encoding="utf-8"))
+    assert set(ready) == {"version", "state", "shell_rendered", "status_bar", "updated"}, ready
+    assert ready["state"] == "ready" and ready["shell_rendered"] is True, ready
+    if ready["status_bar"] != "Backend connecting" or time.monotonic() > deadline:
+        break
+    time.sleep(0.5)
 assert ready["status_bar"].startswith("Backend connected"), ready
 PY
 sleep 3   # a few status refreshes and the browser's helper processes settle

@@ -3,7 +3,8 @@
 The helper never installs anything itself. ``start`` validates the request with the engine's own plan rules and its own
 target safety rules, writes a plan (no secret in it) and starts ``python3 -m installer`` as a child with the passphrase
 on its standard input. A reader thread turns the child's JSON-lines events into progress. The recovery key is a file
-the engine writes; it is handed out through ``recovery_key`` until ``acknowledge`` deletes it.
+the engine writes; it is handed out through ``recovery_key`` until ``acknowledge`` deletes it. The passphrase is kept
+only as long as the engine runs, and only to mask it in what the engine says.
 
 Phases: ``idle`` -> ``running`` -> ``succeeded`` | ``failed``. A failed installation may be started again; a succeeded
 one may not, so one boot cannot go on to wipe a second disk after a good install.
@@ -19,15 +20,17 @@ import threading
 from typing import Any
 
 from installer import timeouts
+from installer.accounts import SystemFiles, require_free_name
 from installer.context import DEFAULT_WORK_DIR
-from installer.errors import CommandError, PlanError, SafetyError
+from installer.errors import CommandError, InstallerError, PlanError, SafetyError
 from installer.helper import errors
 from installer.helper.disks import DiskInfo, list_disks
 from installer.helper.errors import HelperError
 from installer.host import Host
-from installer.log import LOGGER_NAME, redact, register_secret
+from installer.log import LOGGER_NAME, redact, register_secret, unregister_secret
 from installer.plan import MAX_PASSPHRASE_LENGTH, MIN_PASSPHRASE_LENGTH, PLAN_VERSION, Plan, TargetSpec, parse_plan
 from installer.runner import Commander, Launcher, Runner, Spawned
+from installer.steps.copy import discover_live_layers
 from installer.target import DEV, resolve_target
 
 log = logging.getLogger(f"{LOGGER_NAME}.helper")
@@ -106,8 +109,9 @@ class InstallJob:
             document = self._plan_document(disk, username, hostname, self._recovery_key_path)
             plan = self._validated_plan(document, passphrase)
             self._confirm_target(plan.target, disk, size_bytes, confirm_name)
+            self._confirm_account(plan.username)
             self._write_plan(document)
-            register_secret(passphrase)  # masked in every log line and event from here on
+            register_secret(passphrase)  # masked in every log line and event until the engine has ended
             try:
                 child = self._launcher.spawn(
                     [*ENGINE_COMMAND, "--plan", self._plan_path],
@@ -116,9 +120,12 @@ class InstallJob:
                 )
             except OSError as exc:
                 log.error("the installer engine could not be started: %s", redact(str(exc)))
+                unregister_secret(passphrase)
                 raise HelperError(errors.UNAVAILABLE, "the installer engine could not be started") from None
             self._phase, self._progress, self._error, self._key_acknowledged = RUNNING, [], "", False
-            self._reader = threading.Thread(target=self._read_events, args=(child,), name="install-events", daemon=True)
+            self._reader = threading.Thread(
+                target=self._follow, args=(child, passphrase), name="install-events", daemon=True
+            )
             self._reader.start()
         log.info("installation started on %s", disk)
 
@@ -157,13 +164,31 @@ class InstallJob:
                 errors.REFUSED, f"{disk} is not the size that was shown; list the disks again", reason="size-changed"
             )
 
+    def _confirm_account(self, username: str) -> None:
+        """The engine's own check, asked before it is started: the person hears it while they can still act on it."""
+        try:
+            require_free_name(username, SystemFiles(self._host, discover_live_layers(self._host)))
+        except PlanError as exc:
+            raise HelperError(errors.REFUSED, str(exc), reason="invalid-input") from None
+        except SafetyError as refusal:
+            raise HelperError(errors.REFUSED, str(refusal), reason=refusal.reason) from None
+        except InstallerError as exc:
+            raise HelperError(errors.UNAVAILABLE, str(exc)) from None
+
     def _write_plan(self, document: dict[str, object]) -> None:
         self._host.remove_file(self._plan_path)
         self._host.remove_file(self._recovery_key_path)  # the engine refuses to overwrite a key file
         self._host.write_secret_file(self._plan_path, json.dumps(document))
 
     # ------------------------------------------------------------------------------------------------- progress
-    def _read_events(self, child: Spawned) -> None:
+    def _follow(self, child: Spawned, passphrase: str) -> None:
+        """The reader thread: follow the engine to its end, then forget the passphrase."""
+        ok, error = self._read_events(child)
+        unregister_secret(passphrase)  # first: a new start may register one as soon as the phase says it may
+        self._finish(ok, error)
+
+    def _read_events(self, child: Spawned) -> tuple[bool, str]:
+        """Turn the engine's events into progress until it has ended. Returns whether it succeeded, or why not."""
         result: dict[str, Any] | None = None
         try:
             for line in child.lines():
@@ -177,14 +202,12 @@ class InstallJob:
         except Exception:  # the reader must always end the run: a crash here must not leave "running" forever
             log.exception("reading the installer's events failed")
             self._stop(child)  # never report "failed" (which allows a new start) while an engine may still be writing
-            self._finish(False, "the helper lost track of the installer; check the disk before trying again")
-            return
+            return False, "the helper lost track of the installer; check the disk before trying again"
         if result is None:
-            self._finish(False, f"the installer ended without a result (exit status {exit_status})")
-        elif result.get("ok") is True and exit_status == 0:
-            self._finish(True, "")
-        else:
-            self._finish(False, _text(result.get("error")) or f"the installer failed (exit status {exit_status})")
+            return False, f"the installer ended without a result (exit status {exit_status})"
+        if result.get("ok") is True and exit_status == 0:
+            return True, ""
+        return False, _text(result.get("error")) or f"the installer failed (exit status {exit_status})"
 
     @staticmethod
     def _stop(child: Spawned) -> None:

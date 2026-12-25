@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import io
 import json
+import threading
 from typing import Any
 
 import pytest
@@ -11,8 +12,8 @@ import pytest
 from installer.helper import errors
 from installer.helper.errors import HelperError
 from installer.helper.protocol import MAX_REQUEST_BYTES, OPERATIONS, Dispatcher, parse_request
-from installer.tests.fakes import GIB
-from installer.tests.helper_support import START_ARGUMENTS, make_job, wait_for_phase
+from installer.tests.fakes import GIB, FakeSystem
+from installer.tests.helper_support import START_ARGUMENTS, FakeLauncher, make_job, wait_for_phase
 from installer.tests.support import PASSPHRASE, RECOVERY_TEXT
 
 
@@ -54,6 +55,8 @@ def test_every_operation_parses_with_exactly_its_fields() -> None:
         b'{"op": "state", "extra": 1}',
         b'{"op": "start"}',
         b"\xff\xfe",
+        b"[" * 16_000,
+        b'{"op": "start", "size_bytes": ' + b"9" * 5_000 + b"}",
     ],
 )
 def test_malformed_requests_are_refused_without_echoing_them(raw: bytes) -> None:
@@ -79,6 +82,8 @@ def test_malformed_requests_are_refused_without_echoing_them(raw: bytes) -> None
         {"hostname": ["pai"]},
         {"passphrase": 12345678901234},
         {"passphrase": "x" * 3000},
+        {"passphrase": "half a surrogate pair \ud800"},
+        {"username": "\udcff"},
     ],
 )
 def test_start_fields_are_checked_for_type_and_size_before_anything_looks_at_them(overrides: dict[str, Any]) -> None:
@@ -116,10 +121,12 @@ def test_a_refusal_carries_its_code_and_reason_but_never_the_passphrase(log_buff
 
 
 def test_the_full_flow_through_the_protocol() -> None:
-    job, system, _ = make_job()
+    system, looked = FakeSystem.live_machine(), threading.Event()
+    job, _, _ = make_job(system, FakeLauncher(system, gate=looked))
     dispatcher = Dispatcher(job)
     started = answer(dispatcher, request("start", **START_ARGUMENTS))
     assert started["ok"] is True and started["result"]["phase"] == "running"
+    looked.set()  # without this the fake engine may have finished before the answer is made up
     wait_for_phase(job, "succeeded")
 
     assert answer(dispatcher, request("recovery-key"))["result"] == {"recovery_key": RECOVERY_TEXT}
@@ -155,3 +162,13 @@ def test_the_request_body_is_never_logged(log_buffer: io.StringIO) -> None:
     log = log_buffer.getvalue()
     assert PASSPHRASE not in log and "owner" not in log
     assert "operation start refused" in log
+
+
+def test_every_operation_is_logged_but_the_question_the_page_asks_every_second(log_buffer: io.StringIO) -> None:
+    dispatcher = Dispatcher(make_job()[0])
+    for _ in range(100):
+        assert answer(dispatcher, request("state"))["ok"] is True
+    answer(dispatcher, request("disks"))
+    assert [line for line in log_buffer.getvalue().splitlines() if "operation" in line] == [
+        "INFO installer: operation disks done"
+    ]

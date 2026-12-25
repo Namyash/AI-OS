@@ -5,14 +5,13 @@ systemd units for the platform services, each sandboxed. Milestone M1.3. Overlay
 | File | Purpose |
 |---|---|
 | `rootfs/etc/systemd/system/pai-backend.service` | The backend API (`python3 -s -m backend` from `/opt/pai`; `-s` keeps the interpreter from loading code out of the service's own writable home), user `pai`, full sandbox. |
-| `rootfs/usr/lib/sysusers.d/pai.conf` | System accounts `pai` (backend), `pai-llm` (model runtime, a later phase) and `pai-ui` (kiosk, M1.4). No unit uses the last two yet; they are created now so their UIDs are fixed in the image. `pai-ui` is a member of group `pai` so it can read, not write, the token; `pai-llm` joins no group. |
+| `rootfs/usr/lib/sysusers.d/pai.conf` | System accounts `pai` (backend), `pai-ui` (the kiosk, `pai-kiosk.service`), `pai-selfcheck` (the boot self-check) and `pai-llm` (model runtime, a later phase). No unit uses `pai-llm` yet; it is created now so that its UID is fixed in the image. `pai-ui` is a member of group `pai` so it can read, not write, the token; `pai-llm` joins no group. |
 | `hooks/0200-enable-pai-backend.hook.chroot` | Creates the accounts (fixing their UIDs in the image) and enables the unit. |
 
 The state directory `/var/lib/pai` is `0700` (private to `pai`); only `/run/pai`, which holds the token, is shared with the kiosk group.
 
-`/opt/pai` (the code) is put there by the image installer step, and the Debian packages `python3-fastapi`, `python3-uvicorn` and
-`python3-pydantic` must be in the package list; neither is wired into the build yet, so the unit cannot start on a built image until
-that integration step lands.
+`/opt/pai` (the code) is put there by the image build (`os/build/assemble-config.sh`), and the Debian packages `python3-fastapi`,
+`python3-uvicorn` and `python3-pydantic` come from the package list (`os/configuration/package-lists/pai-base.list.chroot`).
 
 ## Unit policy
 

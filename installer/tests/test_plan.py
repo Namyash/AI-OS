@@ -46,13 +46,13 @@ def test_the_optional_fields_have_safe_defaults() -> None:
     "key", ["version", "target", "confirm_wipe", "hostname", "username", "passphrase_source", "recovery_key_file"]
 )
 def test_every_required_field_is_required(key: str) -> None:
-    assert f"{key}: required" in rejected(**{key: ...})
+    assert f"{key} is required" in rejected(**{key: ...})
 
 
 def test_unknown_keys_are_rejected_at_every_level() -> None:
-    assert "unknown key(s) extra" in rejected(extra=1)
-    assert "target: unknown key(s) disk" in rejected(target={"by_id": "x", "disk": "y"})
-    assert "kdf: unknown key(s) rounds" in rejected(kdf={"rounds": 3})
+    assert "plan has unknown key(s) extra" in rejected(extra=1)
+    assert "target has unknown key(s) disk" in rejected(target={"by_id": "x", "disk": "y"})
+    assert "kdf has unknown key(s) rounds" in rejected(kdf={"rounds": 3})
 
 
 def test_the_plan_must_be_an_object() -> None:
@@ -68,7 +68,7 @@ def test_only_version_one_is_accepted(version: object) -> None:
 
 @pytest.mark.parametrize("value", [False, None, "true", 1, 0, "yes"])
 def test_confirm_wipe_must_be_literally_true(value: object) -> None:
-    assert "confirm_wipe: must be true" in rejected(confirm_wipe=value)
+    assert "confirm_wipe must be true" in rejected(confirm_wipe=value)
 
 
 @pytest.mark.parametrize(
@@ -143,10 +143,18 @@ def test_valid_usernames(username: str) -> None:
         ("ab" * 300, "at most 512"),
         ("has a\nnewline in it", "control characters"),
         ("tab\tin the middle of it", "control characters"),
+        ("contrase\u00f1a-segura-123", "unaccented letters"),
+        ("a-long-passphrase-\U0001f511", "unaccented letters"),
+        ("non\u00a0breaking space in it", "unaccented letters"),
+        ("half a surrogate pair \ud800", "unaccented letters"),
     ],
 )
 def test_passphrase_rules(value: str, problem: str) -> None:
     assert problem in (passphrase_problem(value) or "")
+
+
+def test_every_character_a_us_keyboard_types_is_accepted() -> None:
+    assert passphrase_problem("".join(chr(code) for code in range(0x20, 0x7F))) is None
 
 
 def test_a_twelve_character_passphrase_that_varies_is_accepted() -> None:
@@ -162,7 +170,7 @@ def test_the_plan_passphrase_is_validated_and_never_echoed() -> None:
 
 
 def test_a_non_string_passphrase_is_rejected_without_echo() -> None:
-    assert "passphrase: must be a string" in rejected(passphrase=123456789012345)
+    assert "passphrase must be a string" in rejected(passphrase=123456789012345)
     assert "123456789012345" not in rejected(passphrase=123456789012345)
 
 
@@ -173,7 +181,7 @@ def test_stdin_source_forbids_a_passphrase_in_the_plan_and_never_echoes_it() -> 
 
 
 def test_plan_source_requires_a_passphrase() -> None:
-    assert "passphrase: required when passphrase_source is plan" in rejected(passphrase=...)
+    assert "passphrase is required when passphrase_source is plan" in rejected(passphrase=...)
 
 
 def test_the_stdin_source_is_accepted_without_a_passphrase_then_supplied() -> None:
@@ -192,7 +200,7 @@ def test_a_passphrase_supplied_later_is_validated_without_echo() -> None:
 
 @pytest.mark.parametrize("source", ["file", "STDIN", "", None, 1])
 def test_unknown_passphrase_sources_are_rejected(source: object) -> None:
-    assert "passphrase_source: must be one of" in rejected(passphrase_source=source)
+    assert "passphrase_source must be one of" in rejected(passphrase_source=source)
 
 
 @pytest.mark.parametrize(
@@ -279,7 +287,7 @@ def test_extra_kernel_args_are_split_into_words() -> None:
 
 @pytest.mark.parametrize("after", ["shutdown", "halt", "", None, True])
 def test_after_must_be_a_known_action(after: object) -> None:
-    assert "after: must be one of" in rejected(after=after)
+    assert "after must be one of" in rejected(after=after)
 
 
 def test_all_problems_are_reported_together() -> None:
@@ -291,6 +299,16 @@ def test_plan_text_must_be_valid_json_without_echoing_content() -> None:
     with pytest.raises(PlanError) as caught:
         load_plan_text('{"passphrase": "' + PASSPHRASE + '" oops}')
     assert "not valid JSON" in str(caught.value) and PASSPHRASE not in str(caught.value)
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["[" * 60_000, '{"target": ' * 9_000, '{"version": ' + "1" * 5_000 + "}"],
+    ids=["nested-lists", "nested-objects", "number-of-5000-digits"],
+)
+def test_plan_text_the_decoder_gives_up_on_is_refused_like_any_other_bad_plan(text: str) -> None:
+    with pytest.raises(PlanError, match="not valid JSON"):
+        load_plan_text(text)
 
 
 def test_duplicate_keys_are_rejected() -> None:

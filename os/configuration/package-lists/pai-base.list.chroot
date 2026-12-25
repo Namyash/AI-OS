@@ -18,7 +18,8 @@ apparmor-utils
 cryptsetup
 cryptsetup-initramfs
 
-# Hypervisor guest services without desktop integration (time sync, graceful shutdown)
+# Hypervisor guest service without desktop integration: lets VMware's own menu shut the machine down cleanly. Its programs
+# for sharing files with the host are taken out again (os/security/hooks/0110-remove-host-sharing.hook.chroot).
 open-vm-tools
 
 # Runtime for the backend (Python version follows the Debian release; requirement is >= 3.12)

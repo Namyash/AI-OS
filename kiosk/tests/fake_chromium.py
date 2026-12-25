@@ -16,6 +16,9 @@ and what each fetch got. Behaviours (``--fake-mode``) make it fail in the ways a
     no-page             no page target ever appears
     exit-at-start       exit before answering anything
     die-after-ready     exit with status 7 after ``--fake-after`` probes
+    freeze              answer nothing any more after ``--fake-after`` probes, and keep running
+    shell-disappears    the page answers, but the shell is gone from it after ``--fake-after`` probes
+    shell-blinks        the shell is missing from one probe only, the one after ``--fake-after``
     silent              read commands, never reply
     garbage             answer with something that is not JSON
     close-pipe          close the reply pipe after attaching, and keep running
@@ -106,7 +109,7 @@ class Browser:
         request = urllib.request.Request(url, headers={"Cookie": cookie} if cookie else {})  # noqa: S310 - test URL
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
         try:
-            with opener.open(request, timeout=5) as response:
+            with opener.open(request, timeout=30) as response:
                 self.fetch_status = response.status
         except urllib.error.HTTPError as exc:
             self.fetch_status = exc.code
@@ -120,6 +123,10 @@ class Browser:
         rendered = self.fetch_status == 200 and self.mode != "no-shell"
         if self.mode == "late-shell":
             rendered = rendered and self.probes > self.after
+        if self.mode == "shell-disappears":
+            rendered = rendered and self.probes <= self.after
+        if self.mode == "shell-blinks":
+            rendered = rendered and self.probes != self.after + 1
         status = None
         if rendered:
             connecting = self.mode == "status-changes" and self.probes <= max(self.after, 1)
@@ -133,6 +140,7 @@ class Browser:
     def run(self) -> int:
         self.log(
             kind="start",
+            pid=os.getpid(),
             argv=sys.argv,
             environ=dict(os.environ),
             open_fds=sorted(int(name) for name in os.listdir("/proc/self/fd")),
@@ -144,7 +152,7 @@ class Browser:
             self.log(
                 kind="command", method=command["method"], params=command.get("params"), session=command.get("sessionId")
             )
-            if self.mode == "silent":
+            if self.mode == "silent" or (self.mode == "freeze" and self.probes >= self.after):
                 continue
             if self.mode == "garbage":
                 os.write(REPLY_FD, b"this is not json\0")

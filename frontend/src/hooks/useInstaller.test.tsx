@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { FetchLike } from '../services/api-client';
 import { jsonResponse, makeClient, unauthorizedResponse } from '../test/fakes';
 import { fakeInstallBackend } from '../test/install-fakes';
-import { INSTALL_POLL_INTERVAL_MS, INSTALL_RETRY_BASE_MS, useInstaller } from './useInstaller';
+import { INSTALL_POLL_INTERVAL_MS, INSTALL_RETRY_BASE_MS, INSTALL_RETRY_MAX_MS, useInstaller } from './useInstaller';
 
 async function advance(ms: number): Promise<void> {
   await act(async () => {
@@ -85,16 +85,44 @@ describe('useInstaller', () => {
     expect(result.current).toMatchObject({ status: 'ready', state: { phase: 'running' } });
   });
 
-  it('gives up on a 401: this window cannot create a session, so asking again would be refused again', async () => {
-    const fetch = vi.fn<FetchLike>(async () => unauthorizedResponse());
+  it('shows no installer without a session, asks on slowly, and finds it once there is one', async () => {
+    const backend = fakeInstallBackend();
+    let signedIn = false;
+    const fetch = vi.fn<FetchLike>(async (input, init) =>
+      signedIn ? backend.fetch(input, init) : unauthorizedResponse(),
+    );
     const client = makeClient(fetch);
     const { result } = renderHook(() => useInstaller(client));
 
     await advance(0);
-    await advance(60_000);
-
     expect(result.current).toEqual({ status: 'unavailable' });
+    await advance(INSTALL_RETRY_MAX_MS - 1);
     expect(fetch).toHaveBeenCalledTimes(1);
+    await advance(1);
+    expect(fetch).toHaveBeenCalledTimes(2);
+
+    signedIn = true; // the kiosk launcher has installed a new session
+    await advance(INSTALL_RETRY_MAX_MS);
+    expect(result.current).toMatchObject({ status: 'ready', contact: 'ok' });
+  });
+
+  it('keeps a running installation on screen while the session is being replaced', async () => {
+    const backend = fakeInstallBackend({ phase: 'running' });
+    let signedIn = true;
+    const fetch = vi.fn<FetchLike>(async (input, init) =>
+      signedIn ? backend.fetch(input, init) : unauthorizedResponse(),
+    );
+    const client = makeClient(fetch);
+    const { result } = renderHook(() => useInstaller(client));
+    await advance(0);
+
+    signedIn = false;
+    await advance(INSTALL_POLL_INTERVAL_MS);
+    expect(result.current).toMatchObject({ status: 'ready', contact: 'lost', state: { phase: 'running' } });
+
+    signedIn = true;
+    await advance(INSTALL_RETRY_MAX_MS);
+    expect(result.current).toMatchObject({ status: 'ready', contact: 'ok', state: { phase: 'running' } });
   });
 
   it('keeps asking, with backoff, while the backend does not answer, and stays on checking', async () => {

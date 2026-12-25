@@ -6,8 +6,8 @@ error text repeats one. The socket file only exists on a live session, so its ab
 (``HelperAbsent``: "this system cannot be installed from here"), not a fault.
 
 This module speaks the helper's protocol from its documentation, not by importing it: the backend and the installer
-share no code. ``backend/tests/api/test_install_contract.py`` runs the real helper's dispatcher against this client, so
-the two cannot drift apart unnoticed.
+share no code. ``tests/security/test_install_wizard.py`` runs the real helper's dispatcher behind the backend's routes,
+so the two cannot drift apart unnoticed.
 """
 
 from __future__ import annotations
@@ -15,9 +15,10 @@ from __future__ import annotations
 import json
 import socket
 from pathlib import Path
+from time import monotonic
 from typing import Any, Protocol
 
-DEFAULT_TIMEOUT_SECONDS = 15.0
+DEFAULT_TIMEOUT_SECONDS = 15.0  # for a whole exchange: connecting, sending and the complete answer
 # What the helper can answer is a few kilobytes (a disk list, a progress list); anything near this is not the helper.
 MAX_ANSWER_BYTES = 256 * 1024
 
@@ -58,21 +59,26 @@ class SocketInstallHelper:
     def _exchange(self, request: bytes) -> bytes:
         if not hasattr(socket, "AF_UNIX"):  # a platform without Unix sockets has no helper
             raise HelperAbsent
+        deadline = monotonic() + self._timeout
         try:
             with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:
                 connection.settimeout(self._timeout)
                 connection.connect(str(self._path))
                 connection.sendall(request)
-                return _read_line(connection)
+                return _read_line(connection, deadline)
         except FileNotFoundError:
             raise HelperAbsent from None
         except OSError:  # refused, permission denied, deadline, reset: the helper is there but did not answer
             raise HelperUnreachable from None
 
 
-def _read_line(connection: socket.socket) -> bytes:
+def _read_line(connection: socket.socket, deadline: float) -> bytes:
     buffer = bytearray()
     while len(buffer) <= MAX_ANSWER_BYTES:
+        remaining = deadline - monotonic()
+        if remaining <= 0:  # an answer that keeps coming in pieces does not get a new deadline with each one
+            raise TimeoutError
+        connection.settimeout(remaining)
         chunk = connection.recv(65536)
         if not chunk:
             break
@@ -86,7 +92,7 @@ def _read_line(connection: socket.socket) -> bytes:
 def _interpret(raw: bytes) -> dict[str, Any]:
     try:
         answer = json.loads(raw.decode("utf-8"))
-    except (UnicodeDecodeError, ValueError):
+    except (ValueError, RecursionError):  # not UTF-8, not JSON, or nested without end
         raise HelperUnreachable from None
     if not isinstance(answer, dict) or not isinstance(answer.get("ok"), bool):
         raise HelperUnreachable

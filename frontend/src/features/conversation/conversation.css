@@ -12,6 +12,7 @@
 }
 
 .conversation__scroll {
+  position: relative; /* see base.css: text for screen readers only must not stretch the page */
   display: flex;
   flex: 1;
   flex-direction: column;

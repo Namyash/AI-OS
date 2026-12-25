@@ -5,7 +5,7 @@
 - Python ≥ 3.12 (the image ships Debian's 3.13; the backend tests are also run there in a container)
 - Docker (building the ISO, boot tests, validating firewall rules and unit files; no hypervisor is required)
 - Git Bash or any POSIX shell for `os/build/build-iso.sh`
-- Node 20.18.1 or newer for the frontend (Debian 13's own Node 20.19 / npm 9 also work)
+- Node 20.19, 22.12 or 24, or a later release of these lines, for the frontend (Debian 13's own Node 20.19 with npm 9 works)
 
 One command sets up everything the Python tests need (the `dev` extra includes the `api` extra):
 
@@ -26,6 +26,32 @@ python -m ruff format .     # format
 cd frontend && npm ci && npm run typecheck && npm test && npm run build && npm run lint
 ```
 
+### Running every test offline
+
+```bash
+bash scripts/test/run-offline.sh              # every suite at once, one line for each, exit status 0 only when all pass
+bash scripts/test/run-offline.sh --coverage   # also lists the lines and branches of the Python code no test ran
+```
+
+This is the run to trust. It uses Debian with the versions the image ships, an unprivileged user and a **container without a
+network**, so a test that needs the internet, root or something on your machine fails here. It runs the backend, the kiosk, the
+installer, the security policies, the boot harness, the self-check script and the frontend (type check, lint, tests, build). It needs
+Docker; only the first run downloads anything. `tests/security/test_offline_runner.py` fails when a test file is not part of it.
+
+**How a test waits.** A limit on something that must happen is there to end a test that hangs, not to measure: `HANG_TIMEOUT` (30 s)
+in the Python suites, 10 s for `findBy...` and `waitFor` in the interface's (`src/test/setup.ts`). Only a test about a limit sets a short
+one. What may be over before the test looks is held back until it has looked (`gate` in `installer/tests/helper_support.py`), and effort is
+measured in the program's own processor time. Otherwise a test fails on a busy machine for no reason, and nobody believes the next failure.
+
+What it leaves out needs a network, a privileged container or the finished ISO. Run these by hand before a release, and after a
+change to what they cover:
+
+| Command | What it proves | Takes about |
+|---|---|---|
+| `bash installer/tests/integration/run.sh` | The installer's disk steps with the real `cryptsetup`, `sfdisk`, `mkfs` and `rsync` on a loop device | 1 min |
+| `bash kiosk/tests/integration/run.sh` | The real launcher, cage and Chromium against the real backend | 3 min |
+| `python -m pytest -m e2e tests/end_to_end -s` | The ISO: its own start menu, the boot, an unattended installation, the wizard (next section) | 1 to 2 h |
+
 Details for the UI: [FRONTEND.md](FRONTEND.md). The backend's contract: [API_DOCUMENTATION.md](API_DOCUMENTATION.md).
 
 ## Building and booting the ISO
@@ -41,13 +67,6 @@ Build inputs (environment variables, all optional): `PAI_DISTRIBUTION`, `PAI_ARC
 
 Boot-test inputs and how to read a failure: [BOOT_TESTING.md](BOOT_TESTING.md). A boot only counts as a pass when the guest prints
 the final `PAI-SELFCHECK|RESULT|PASS` line; a run that checked nothing, or never printed it, is a failure.
-
-Validate the firewall ruleset with the real `nft` binary (Windows has none):
-
-```bash
-docker run --rm --cap-add NET_ADMIN -v "$PWD/os/security/rootfs/etc/nftables.conf:/t/nftables.conf:ro" \
-  debian:trixie-slim sh -c 'apt-get update -qq && apt-get install -y -qq nftables && nft -c -f /t/nftables.conf'
-```
 
 ## Layout and layering
 
@@ -67,6 +86,8 @@ Policy about the image is enforced as tests, not convention. They are tables you
 - `tests/security/test_os_hardening.py`: firewall defaults, forbidden/required packages, sysctl values, module lockdown, LF endings, shell fail-fast.
 - `tests/security/test_systemd_units.py`: every unit under `os/**` must carry the sandbox baseline; a root unit needs a
   `# pai-lint: root-justified: <reason>` comment and a narrow capability set.
+- `tests/security/test_real_tools.py`: Debian's own `nft`, `systemd-analyze verify` and ShellCheck accept the ruleset, every unit and every
+  script. It needs Linux and, for `nft`, root, so it is the offline run that executes it.
 - `os/security/rootfs/usr/lib/pai/security-selfcheck.sh` re-checks the same posture on the booted image.
 
 Image sources must use LF line endings (`.gitattributes` enforces it; a test rejects CRLF).
@@ -74,7 +95,7 @@ Image sources must use LF line endings (`.gitattributes` enforces it; a test rej
 ## Database changes
 
 Add a new `NNNN_name.sql` under `backend/database/migrations/`. Never edit an applied migration (the runner checksums them).
-Add tests for any new invariant. Update `docs/database/DATABASE_SCHEMA.md`.
+`backend/tests/database/test_schema_rules.py` needs a valid row for a new table and a broken one for a new rule. Update `docs/database/DATABASE_SCHEMA.md`.
 
 ## Conventions
 

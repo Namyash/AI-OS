@@ -1,20 +1,23 @@
 """The installation: the steps in order, each reported as an event, with rollback on any failure.
 
 Order matters for safety. Everything that can refuse runs first and touches nothing (target safety rules, finding
-the system to copy, writing the recovery key file). Only then does anything destructive start. Resources (the
-mapping, the mounts) are registered for undo before they are acquired, so a failure, a timeout or an interrupt at
-any point unwinds them in reverse order. The same stack is what the orderly ending unwinds.
+the system to copy, the new account's name, writing the recovery key file). Only then does anything destructive
+start. Resources (the mapping, the mounts) are registered for undo before they are acquired, so a failure, a timeout or
+an interrupt at any point unwinds them in reverse order. The same stack is what the orderly ending unwinds. Once the
+roll-back has begun nothing may cut it short: the caller passes ``hold_interrupts``, which stops further stop requests
+from being raised.
 """
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import secrets
 from collections.abc import Callable
 from dataclasses import dataclass
 
 from installer.context import DEFAULT_WORK_DIR, InstallContext
-from installer.errors import InstallerError
+from installer.errors import InstallerError, ProgressLost
 from installer.events import EventSink
 from installer.host import Host
 from installer.log import LOGGER_NAME, redact, register_secret
@@ -25,6 +28,10 @@ from installer.steps import boot, configure, copy, disk, filesystems, finish, lu
 log = logging.getLogger(f"{LOGGER_NAME}.engine")
 
 StepFunction = Callable[[InstallContext], "str | None"]
+
+
+def _nothing_to_hold() -> None:
+    """The default of ``hold_interrupts``: a caller that installs no signal handlers has nothing to hold back."""
 
 
 @dataclass(frozen=True)
@@ -43,18 +50,21 @@ class Engine:
         *,
         work_dir: str = DEFAULT_WORK_DIR,
         random_bytes: Callable[[int], bytes] = secrets.token_bytes,
+        hold_interrupts: Callable[[], None] = _nothing_to_hold,
     ) -> None:
         if plan.passphrase is None:
             raise InstallerError("internal error: the engine needs the passphrase (read it from stdin first)")
         register_secret(plan.passphrase.reveal())
         self._events = events
         self._random_bytes = random_bytes
+        self._hold_interrupts = hold_interrupts
         self.context = InstallContext(plan=plan, cmd=Commander(runner), host=host, work_dir=work_dir)
 
     def steps(self) -> list[Step]:
         return [
             Step("resolve-target", preflight.choose_target),
             Step("find-source", copy.find_source),
+            Step("check-account", preflight.check_account),
             Step("prepare-recovery-key", lambda ctx: luks.prepare_recovery_key(ctx, self._random_bytes)),
             # ---- nothing above this line changed anything; below, the target is destroyed
             Step("wipe", disk.wipe_signatures),
@@ -86,15 +96,22 @@ class Engine:
 
     def run(self) -> bool:
         """Run every step. Returns True only if all finished; emits the final result event either way."""
-        current = "start"
+        current: str | None = None
         try:
             steps = self.steps()
             self._events.plan([step.name for step in steps])
             for step in steps:
                 current = step.name
-                self._run_step(step)
+                self._events.step(step.name, "start")
+                detail = step.run(self.context)
+                self._events.step(step.name, "done", detail or "")
         except BaseException as exc:  # the boundary: every failure, even an interrupt, must roll back and report
-            error = self._failure_message(current, exc)
+            self._hold_interrupts()  # first of all: from here on nothing may cut the roll-back short
+            error = self._describe(exc)
+            if current is not None:
+                with contextlib.suppress(ProgressLost):
+                    self._events.step(current, "failed", error)
+                error = f"step {current} failed: {error}"
             error += self._roll_back()
             self._events.result(False, error)
             if not isinstance(exc, Exception):
@@ -103,27 +120,18 @@ class Engine:
         self._events.result(True)
         return True
 
-    def _run_step(self, step: Step) -> None:
-        self._events.step(step.name, "start")
-        try:
-            detail = step.run(self.context)
-        except BaseException as exc:
-            self._events.step(step.name, "failed", self._describe(exc))
-            raise
-        self._events.step(step.name, "done", detail or "")
-
     @staticmethod
     def _describe(exc: BaseException) -> str:
         if isinstance(exc, InstallerError):
             return str(exc)
+        if isinstance(exc, KeyboardInterrupt):  # how a stop request arrives; its text names the signal
+            return f"stopped by {str(exc) or 'an interrupt'}"
         return f"{type(exc).__name__}: {exc}" if str(exc) else type(exc).__name__
-
-    def _failure_message(self, step: str, exc: BaseException) -> str:
-        return f"step {step} failed: {self._describe(exc)}"
 
     def _roll_back(self) -> str:
         """Release everything acquired, newest first, and drop the recovery key. Returns text to append to the error."""
-        self._events.step("rollback", "start")
+        with contextlib.suppress(ProgressLost):
+            self._events.step("rollback", "start")
         failures = self.context.resources.unwind()
         try:
             luks.discard_recovery_key(self.context)
@@ -131,8 +139,10 @@ class Engine:
             failures.append(f"could not remove the recovery key file: {redact(str(exc))}")
         if failures:
             detail = "; ".join(failures)
-            self._events.step("rollback", "failed", detail)
+            with contextlib.suppress(ProgressLost):
+                self._events.step("rollback", "failed", detail)
             log.error("rollback incomplete: %s", detail)
             return f"; rollback incomplete, manual cleanup needed: {detail}"
-        self._events.step("rollback", "done", "everything released")
+        with contextlib.suppress(ProgressLost):
+            self._events.step("rollback", "done", "everything released")
         return ""

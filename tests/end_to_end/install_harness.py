@@ -54,8 +54,8 @@ from tests.end_to_end.install_console import (
     UnlockFailedWatcher,
     install_problems,
     installed_boot_problems,
-    installed_by_screen_problems,
     parse_install_events,
+    screen_run_problems,
     wizard_problems,
     wrong_passphrase_problems,
 )
@@ -385,18 +385,25 @@ class InstallSession:
         """Boot the installed disk through its own GRUB, type the passphrase at the unlock prompt on its screen and wait
         for the assistant's page. The installed kernel line has no serial console (the wizard adds none), so the screen
         is where the prompt and the result are."""
-        name = self._name("boot-screen")
+        return self._drive_by_screen("installed", ["boot-installed", *machine_args(self.config.boot)])
+
+    def start_from_menu(self, iso: Path, firmware: str) -> StepResult:
+        """Start `iso` from the optical drive through the boot loader that is on it (`firmware`: bios or uefi), press
+        Enter at its menu and wait for the installer's first page: what a person does with the medium."""
+        arguments = ["start-menu", IN_CONTAINER_ISO, *machine_args(self.config.boot), "--firmware", firmware]
+        return self._drive_by_screen("start-menu", arguments, iso=iso)
+
+    def _drive_by_screen(self, label: str, arguments: list[str], iso: Path | None = None) -> StepResult:
+        """One run of the screen driver to its last page; `label` is one of install_console.SCREEN_RUNS."""
+        name = self._name(f"screen-{label}")
         hits_before = self.scrubber.hits
         outcome = stream_container(
             step_command(
                 name,
                 self.tag,
                 self.volume,
-                [
-                    "boot-installed",
-                    *machine_args(self.config.boot),
-                    f"--boot-timeout={self.config.boot_timeout_s:.0f}",
-                ],
+                [*arguments, f"--boot-timeout={self.config.boot_timeout_s:.0f}"],
+                iso=iso,
                 script=IN_CONTAINER_WIZARD_SCRIPT,
             ),
             name,
@@ -404,14 +411,15 @@ class InstallSession:
             echo=_echo_for(self.config),
             scrub=self.scrubber.scrub,
         )
-        require_a_real_run(outcome, "installed boot by screen")
-        problems = installed_by_screen_problems(
+        require_a_real_run(outcome, f"run {label!r} by screen")
+        problems = screen_run_problems(
+            label,
             outcome.output,
             timed_out=outcome.timed_out,
             exited_by_itself=outcome.ended_by_itself and outcome.returncode == 0,
             echoed_secret=self.scrubber.hits > hits_before,
         )
-        return StepResult(outcome, problems, save_log("installed-boot-screen", outcome.output))
+        return StepResult(outcome, problems, save_log(label, outcome.output))
 
     def keep_screenshots(self) -> list[Path]:
         """Copy the screenshots the wizard run took (PNG, one per page) to SCREENSHOT_DIR and return their paths. The

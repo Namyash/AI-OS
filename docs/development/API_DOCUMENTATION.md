@@ -1,7 +1,7 @@
 # API Documentation
 
-Status: milestone M1.4b (backend part). The backend service serves the built UI at `/`, `GET /health`, and the two session endpoints
-`POST /v1/session` and `DELETE /v1/session`. This document is how that service is run, how a client authenticates to it, and the
+Status: Phase 1. The backend service serves the built UI at `/`, `GET /health`, the two session endpoints `POST /v1/session` and
+`DELETE /v1/session`, and the [install endpoints](#install-endpoints) below `/v1/install`. This document is how that service is run, how a client authenticates to it, and the
 rules every future endpoint inherits. The design behind the session handoff is
 [KIOSK_SESSION_DESIGN](../architecture/KIOSK_SESSION_DESIGN.md).
 
@@ -13,7 +13,7 @@ python -m backend                   # from the repository root, or from /opt/pai
 ```
 
 The image takes the same dependencies from Debian packages (`python3-fastapi`, `python3-uvicorn`, `python3-pydantic`); they are
-not wired into the image build yet, so the unit cannot start on a built image until that integration step lands. The backend
+in the image's package list (`os/configuration/package-lists/pai-base.list.chroot`). The backend
 tests (and the systemd unit tests) are also run against exactly those Debian packages (trixie: Starlette 0.46, FastAPI 0.115,
 uvicorn 0.32) as well as the newest releases, so the UI serving below does not depend on a recent Starlette.
 
@@ -157,7 +157,7 @@ curl -H "Authorization: Bearer $(cat /run/pai/token)" http://127.0.0.1:8765/heal
 Authenticated like everything else. Returns `200`:
 
 ```json
-{ "status": "ok", "schema_version": 1, "version": "0.0.1" }
+{ "status": "ok", "schema_version": 2, "version": "0.0.1" }
 ```
 
 | Field | Meaning |
@@ -166,7 +166,8 @@ Authenticated like everything else. Returns `200`:
 | `schema_version` | Highest migration recorded in `schema_migrations`, read from the database on every call (so it also proves the database is readable). |
 | `version` | Backend version (`backend/core/version.py`, kept equal to `pyproject.toml` by a test). |
 
-If the database cannot be read the response is `503 database_unavailable`. The query runs in a worker thread, not on the event loop.
+If the database cannot be read the response is `503 database_unavailable`. A database file that is missing is one of those cases: the
+check never creates one. The query runs in a worker thread, not on the event loop.
 
 ### `POST /v1/session`
 
@@ -277,11 +278,13 @@ Python code raises the matching class from `backend/core/errors.py`; messages ar
 Structured JSON, one object per line on stdout (journald collects it): `ts`, `level`, `logger`, `message`, plus any structured fields.
 There is no access log. A redaction filter on the handler masks, before anything is written: the live bearer token and every live
 session id wherever they appear; `key=value` / `"key": "value"` pairs and structured fields whose key contains `authorization`, `token`,
-`password`, `passwd`, `secret`, `credential`, `cookie`, `key` or `session` (so `pai_session=...` and `session_id` are covered whatever
-the value); and `Bearer <credentials>` anywhere in a message. For an `authorization` or `cookie` key the whole value to the end of
-the line is masked (`Basic <credentials>`, `a=1; b=2`); for the others one word or one quoted string is. The list is deliberately
-broad; a harmless name that gets masked costs a log line. Redaction takes time linear in the length of the text. Session ids are
-registered while their session lives and removed when it ends, so the registry never holds more than the 8 live ones.
+`password`, `passwd`, `passphrase`, `secret`, `credential`, `cookie`, `key` or `session` (so `pai_session=...` and `session_id` are
+covered whatever the value); and `Bearer <credentials>` anywhere in a message. For an `authorization`, `cookie` or `passphrase` key the
+whole value to the end of the line is masked (`Basic <credentials>`, `a=1; b=2`, several words); for the others one word or one quoted
+string is. A quoted string may contain escaped quotes, and one that is cut off before its closing quote is masked to the end of its line.
+The list is deliberately broad; a harmless name that gets masked costs a log line. Redaction takes time linear in the length of the text.
+Session ids are registered while their session lives and removed when it ends, so the registry never holds more than the 8 live ones, and
+the passphrase of an install request only while that request is served.
 
 | Event | Logged |
 |---|---|

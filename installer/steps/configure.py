@@ -11,6 +11,7 @@ from __future__ import annotations
 import re
 
 from installer import timeouts
+from installer.accounts import SystemFiles, live_user, parse_names
 from installer.context import MAPPING_NAME, InstallContext, Uuids
 from installer.errors import InstallerError, VerificationError
 from installer.runner import CommandResult
@@ -22,14 +23,14 @@ CHROOT_ENVIRONMENT = {"DEBIAN_FRONTEND": "noninteractive"}
 # Debian package families of the live session. Patterns, so companion packages (-initramfs-tools, -systemd, -doc) that
 # happen to be installed are found; only what dpkg reports as installed is purged.
 LIVE_PACKAGE_PATTERNS = ("live-boot", "live-boot-*", "live-config", "live-config-*", "live-tools")
+# Without the option apt-get runs dpkg on a terminal, and so in a session, of its own. Should apt-get then die, dpkg
+# would go on changing the target with nobody waiting for it. Like this, the step ends only when dpkg has.
+PURGE_PACKAGES = ("apt-get", "--yes", "--quiet", "--option", "Dpkg::Use-Pty=0", "purge")
 # Where live-boot and live-config leave files behind (the packages' own files go with the purge).
 LIVE_LEFTOVERS = ("/etc/live", "/lib/live/config", "/lib/live/boot", "/var/lib/live", "/etc/sudoers.d/live")
 ADMIN_GROUPS = frozenset({"sudo", "admin", "wheel"})  # groups that grant administration on Debian-family systems
-DEFAULT_LIVE_USER = "user"  # live-config's own default when no other name is configured
 
 _PACKAGE_NAME = re.compile(r"[a-z0-9][a-z0-9+.-]*")
-_USER_NAME = re.compile(r"[a-z_][a-z0-9_-]{0,31}")
-_LIVE_USERNAME = re.compile(r"""^\s*(?:export\s+)?LIVE_USERNAME\s*=\s*["']?([^"'\s#]+)["']?""", re.MULTILINE)
 
 
 # ------------------------------------------------------------------------------------------------ rendering
@@ -83,15 +84,12 @@ def chroot_run(ctx: InstallContext, argv: list[str], timeout: float, check: bool
     return ctx.cmd.run(["chroot", ctx.target_root, *argv], timeout=timeout, check=check, extra_env=CHROOT_ENVIRONMENT)
 
 
+def _target_files(ctx: InstallContext) -> SystemFiles:
+    return SystemFiles(ctx.host, (ctx.target_root,))
+
+
 def _read_target(ctx: InstallContext, path: str) -> str | None:
-    try:
-        return ctx.host.read_text(f"{ctx.target_root}{path}")
-    except OSError:
-        return None
-
-
-def parse_passwd_names(text: str) -> set[str]:
-    return {line.split(":", 1)[0] for line in text.splitlines() if line and not line.startswith("#")}
+    return _target_files(ctx).read(path)
 
 
 # ------------------------------------------------------------------------------------------------ steps
@@ -123,50 +121,18 @@ def mount_chroot_binds(ctx: InstallContext) -> str:
     return "proc, dev, sys and run available inside the target"
 
 
-def discover_live_user(ctx: InstallContext) -> str | None:
-    """The live session's user: from live-config's configuration, else its default; only if the account exists."""
-    name = DEFAULT_LIVE_USER
-    sources = []
-    config = _read_target(ctx, "/etc/live/config.conf")
-    if config is not None:
-        sources.append(config)
-    try:
-        for entry in ctx.host.listdir(f"{ctx.target_root}/etc/live/config.conf.d"):
-            text = _read_target(ctx, f"/etc/live/config.conf.d/{entry}")
-            if text is not None:
-                sources.append(text)
-    except OSError:
-        pass
-    for text in sources:
-        found = _LIVE_USERNAME.findall(text)
-        if found:
-            name = found[-1]
-    if not _USER_NAME.fullmatch(name):
-        raise InstallerError("the live session's user name in /etc/live is not a valid account name")
-    passwd = _read_target(ctx, "/etc/passwd") or ""
-    return name if name in parse_passwd_names(passwd) and name != "root" else None
-
-
 def _autologin_dropins(ctx: InstallContext) -> list[str]:
     """Getty drop-ins (paths inside the target) that enable automatic login."""
-    found = []
+    files = _target_files(ctx)
     base = "/etc/systemd/system"
-    try:
-        directories = [
-            d for d in ctx.host.listdir(f"{ctx.target_root}{base}") if "getty" in d and d.endswith(".service.d")
-        ]
-    except OSError:
-        return []
-    for directory in directories:
-        try:
-            files = ctx.host.listdir(f"{ctx.target_root}{base}/{directory}")
-        except OSError:
-            continue
-        for name in files:
-            text = _read_target(ctx, f"{base}/{directory}/{name}")
-            if name.endswith(".conf") and text is not None and "autologin" in text.lower():
-                found.append(f"{base}/{directory}/{name}")
-    return found
+    dropins = [
+        f"{base}/{directory}/{name}"
+        for directory in files.entries(base)
+        if "getty" in directory and directory.endswith(".service.d")
+        for name in files.entries(f"{base}/{directory}")
+        if name.endswith(".conf")
+    ]
+    return [path for path in dropins if "autologin" in (files.read(path) or "").lower()]
 
 
 def installed_live_packages(ctx: InstallContext) -> list[str]:
@@ -188,17 +154,17 @@ def installed_live_packages(ctx: InstallContext) -> list[str]:
 
 def remove_live_session(ctx: InstallContext) -> str:
     """Delete the live user, purge live-boot/live-config and their companions, remove their leftovers."""
-    live_user = discover_live_user(ctx)
-    if live_user is not None:
-        chroot_run(ctx, ["userdel", "--remove", live_user], timeouts.QUICK)
+    session_user = live_user(_target_files(ctx))
+    if session_user is not None:
+        chroot_run(ctx, ["userdel", "--remove", session_user], timeouts.QUICK)
     packages = installed_live_packages(ctx)
     if packages:
-        chroot_run(ctx, ["apt-get", "--yes", "--quiet", "purge", *packages], timeouts.PACKAGES)
+        chroot_run(ctx, [*PURGE_PACKAGES, *packages], timeouts.PACKAGES)
     autologin = _autologin_dropins(ctx)
     chroot_run(ctx, ["rm", "-rf", "--one-file-system", "--", *LIVE_LEFTOVERS, *autologin], timeouts.QUICK)
     chroot_run(ctx, ["rmdir", "--ignore-fail-on-non-empty", "/lib/live"], timeouts.QUICK, check=False)
     return (
-        f"removed the live user {live_user or '(none found)'}, purged {len(packages)} live package(s), "
+        f"removed the live user {session_user or '(none found)'}, purged {len(packages)} live package(s), "
         f"removed {len(autologin)} autologin drop-in(s)"
     )
 
@@ -231,7 +197,7 @@ def verify_accounts(ctx: InstallContext) -> str:
         password = rest.split(":", 1)[0]
         if not password.startswith(("!", "*")):
             raise VerificationError(f"the account {name!r} does not have a locked password")
-    if ctx.plan.username not in parse_passwd_names(_read_target(ctx, "/etc/passwd") or ""):
+    if ctx.plan.username not in parse_names(_read_target(ctx, "/etc/passwd") or ""):
         raise VerificationError(f"the primary user {ctx.plan.username!r} does not exist in the installed system")
     for line in (_read_target(ctx, "/etc/group") or "").splitlines():
         group, _, rest = line.partition(":")

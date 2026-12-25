@@ -64,7 +64,7 @@ afterAll(async () => {
  * runs in middleware mode behind a throw-away HTTP listener: same proxy, no hot-reload socket, and its cache is kept
  * out of node_modules.
  */
-async function devServer(tokenFile: string): Promise<(path: string) => Promise<Response>> {
+async function devServer(tokenFile: string): Promise<(path: string, init?: RequestInit) => Promise<Response>> {
   vi.stubEnv(BACKEND_URL_VARIABLE, backendUrl);
   vi.stubEnv(DEV_TOKEN_FILE_VARIABLE, tokenFile);
   const vite = await createViteServer({
@@ -83,7 +83,7 @@ async function devServer(tokenFile: string): Promise<(path: string) => Promise<R
     () => vite.close(),
   );
   const origin = `http://127.0.0.1:${(front.address() as AddressInfo).port}`;
-  return (path) => fetch(`${origin}${path}`);
+  return (path, init) => fetch(`${origin}${path}`, init);
 }
 
 function tokenFileWith(contents: string): string {
@@ -128,6 +128,26 @@ describe('dev server proxy with a token file', () => {
     expect(received).toHaveLength(1);
     expect(received[0]).not.toHaveProperty('authorization');
     expect(console.warn).toHaveBeenCalledTimes(1);
+  });
+
+  it("lets the page post to the install routes: they arrive as requests from the backend's own page", async () => {
+    const send = await devServer(tokenFileWith(FAKE_TOKEN));
+    const page = new URL((await send('/health')).url).origin;
+
+    const reply = await send('/v1/install/reboot', { method: 'POST', headers: { Origin: page } });
+
+    expect(reply.status).toBe(200);
+    expect(received).toHaveLength(2);
+    expect(received[1]).toMatchObject({ origin: backendUrl, host: new URL(backendUrl).host });
+  });
+
+  it('passes on the origin of any other page unchanged, for the backend to refuse', async () => {
+    const send = await devServer(tokenFileWith(FAKE_TOKEN));
+
+    await send('/v1/install', { method: 'POST', headers: { Origin: 'http://evil.example' }, body: '{}' });
+
+    expect(received).toHaveLength(1);
+    expect(received[0]?.origin).toBe('http://evil.example');
   });
 
   it('adds nothing when no token file is named', async () => {

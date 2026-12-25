@@ -158,29 +158,49 @@ describe('useBackendHealth', () => {
     expect(fetch).toHaveBeenCalledTimes(2);
   });
 
-  it('stops for good on 401 and reports unauthorized', async () => {
+  it('reports a 401 as unauthorized and goes on checking at the slowest pace, never faster', async () => {
     const fetch = scripted(unauthorizedResponse);
     const { result } = mount(fetch);
 
     await advance(0);
     expect(result.current).toEqual({ status: 'unauthorized' });
 
-    await advance(60 * 60 * 1_000);
-    expect(fetch).toHaveBeenCalledTimes(1);
-    expect(result.current.status).toBe('unauthorized');
+    for (const calls of [2, 3, 4]) {
+      await advance(HEALTH_RETRY_MAX_MS - 1);
+      expect(fetch).toHaveBeenCalledTimes(calls - 1);
+      await advance(1);
+      expect(fetch).toHaveBeenCalledTimes(calls);
+      expect(result.current).toEqual({ status: 'unauthorized' });
+    }
   });
 
-  it('becomes unauthorized if the session is refused later, for example after a backend restart', async () => {
-    const fetch = scripted(ok, unauthorizedResponse);
+  it('recovers by itself when the kiosk launcher has installed a new session', async () => {
+    // A computer that was suspended over night: the old cookie has expired, the launcher replaces it within seconds.
+    const fetch = scripted(ok, unauthorizedResponse, ok);
     const { result } = mount(fetch);
     await advance(0);
     expect(result.current.status).toBe('connected');
 
     await advance(HEALTH_POLL_INTERVAL_MS);
-
     expect(result.current).toEqual({ status: 'unauthorized' });
-    await advance(HEALTH_POLL_INTERVAL_MS * 4);
-    expect(fetch).toHaveBeenCalledTimes(2);
+    await advance(HEALTH_RETRY_MAX_MS);
+
+    expect(result.current).toEqual({ status: 'connected', health: HEALTH_BODY });
+  });
+
+  it('starts the backoff over after a 401, because the backend did answer', async () => {
+    const fetch = scripted(unreachable, unreachable, unauthorizedResponse, unreachable, ok);
+    const { result } = mount(fetch);
+    await advance(0);
+    await advance(HEALTH_RETRY_BASE_MS);
+    await advance(2 * HEALTH_RETRY_BASE_MS);
+    expect(result.current.status).toBe('unauthorized');
+    await advance(HEALTH_RETRY_MAX_MS);
+    expect(result.current.status).toBe('unreachable');
+
+    await advance(HEALTH_RETRY_BASE_MS);
+
+    expect(result.current.status).toBe('connected');
   });
 
   it('does not mistake another client error for a lost session: a 403 is retried', async () => {

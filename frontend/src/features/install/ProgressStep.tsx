@@ -1,4 +1,4 @@
-import { useId } from 'react';
+import { useId, useState } from 'react';
 import { StateMark, type StateMarkKind } from '../../components/StateMark';
 import type { InstallProgress, StepState } from '../../services/install';
 import { StepHeading } from './StepHeading';
@@ -29,9 +29,22 @@ interface ProgressStepProps {
   contactLost: boolean;
 }
 
+/**
+ * How many answers of the installer this page has shown: each one brings a new list. The current step's mark moves on with
+ * it, so it is a sign of life that stops when the answers do.
+ */
+function useAnswerCount(progress: readonly InstallProgress[]): number {
+  const [shown, setShown] = useState({ progress, count: 0 });
+  if (shown.progress !== progress) {
+    setShown({ progress, count: shown.count + 1 });
+  }
+  return shown.count;
+}
+
 /** While the installation runs: where it is, from what the installer reports and nothing else. */
 export function ProgressStep({ progress, contactLost }: ProgressStepProps) {
   const headingId = useId();
+  const turn = useAnswerCount(progress);
   const { done, total } = countSteps(progress);
   const current = progress.find((step) => step.state === 'running');
 
@@ -66,7 +79,7 @@ export function ProgressStep({ progress, contactLost }: ProgressStepProps) {
       <ol className="install-steps">
         {progress.map((step) => (
           <li key={step.name} data-state={step.state}>
-            <StateMark kind={MARKS[step.state]} />
+            <StateMark kind={MARKS[step.state]} turn={turn} />
             <span>
               {stepLabel(step.name)}
               <span className="visually-hidden">: {STATE_WORDS[step.state]}</span>

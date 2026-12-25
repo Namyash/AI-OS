@@ -16,9 +16,12 @@ import contextlib
 import logging
 import os
 import shlex
+import signal
 import subprocess
+import time
 from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
+from pathlib import Path
 from typing import IO, Protocol
 
 from installer.errors import CommandError, CommandTimeout
@@ -30,6 +33,9 @@ BASE_ENVIRONMENT: Mapping[str, str] = {"PATH": SAFE_PATH, "LC_ALL": "C", "LANG":
 # The only variables a step may add. A whitelist, so a secret cannot be passed through the environment by mistake.
 ALLOWED_EXTRA_ENVIRONMENT = frozenset({"DEBIAN_FRONTEND"})
 _ERROR_TAIL_CHARS = 800
+# How long to wait for killed programs to be gone. One that is in the middle of disk I/O ends only when that is done.
+_KILL_WAIT_SECONDS = 30.0
+_KILL_POLL_SECONDS = 0.05
 
 log = logging.getLogger(f"{LOGGER_NAME}.runner")
 
@@ -50,7 +56,10 @@ class Runner(Protocol):
         stdin: bytes | None = None,
         extra_env: Mapping[str, str] | None = None,
     ) -> CommandResult:
-        """Run ``argv`` and return its result whatever the exit status. Raises ``CommandTimeout`` on timeout."""
+        """Run ``argv`` and return its result whatever the exit status. Raises ``CommandTimeout`` on timeout.
+
+        However it ends (a timeout, an interrupt), the program is no longer running when this returns or raises: the
+        caller goes on to undo what the program was working on."""
         ...
 
 
@@ -61,6 +70,61 @@ def build_environment(extra_env: Mapping[str, str] | None = None) -> dict[str, s
             raise ValueError(f"environment variable {name!r} is not allowed")
         environment[name] = value
     return environment
+
+
+@dataclass(frozen=True)
+class _Process:
+    pid: int
+    parent: int
+    session: int
+
+
+def _running_processes() -> list[_Process]:
+    """Every process that still does something: one that has ended and only waits to be collected is left out.
+
+    Empty on a system without /proc (a developer's machine that is not Linux).
+    """
+    found = []
+    for stat in Path("/proc").glob("[0-9]*/stat"):
+        try:
+            text = stat.read_text(encoding="utf-8", errors="replace")
+        except OSError:  # it ended while it was looked at
+            continue
+        # "pid (name) state parent group session ...": the name may itself hold spaces and brackets.
+        state, parent, _group, session = text.rpartition(")")[2].split()[:4]
+        if state not in "ZX":
+            found.append(_Process(int(stat.parent.name), int(parent), int(session)))
+    return found
+
+
+def _sessions_of(leader: int) -> set[int]:
+    """The session a program leads, and every session begun by something it started."""
+    processes = _running_processes()
+    family, sessions = {leader}, {leader}
+    while found := [process for process in processes if process.parent in family and process.pid not in family]:
+        family.update(process.pid for process in found)
+        sessions.update(process.session for process in found)
+    return sessions
+
+
+def _kill_family(leader: int, deadline: float) -> list[int]:
+    """Kill a program and everything it started, and wait until all of it is gone. Returns what is left at the deadline.
+
+    Its process group is not all of it: a program may start another one in a session of its own, as apt-get does with
+    dpkg. And a killed program is not gone at once: until it is, it may still write to the disk that the roll-back is
+    about to release.
+    """
+    sessions = _sessions_of(leader)  # before anything is killed: a dead parent no longer shows whom it had started
+    with contextlib.suppress(ProcessLookupError):
+        os.killpg(leader, signal.SIGKILL)
+    while left := [process.pid for process in _running_processes() if process.session in sessions]:
+        if time.monotonic() >= deadline:
+            break
+        for pid in left:
+            with contextlib.suppress(OSError):
+                os.kill(pid, signal.SIGKILL)
+        time.sleep(_KILL_POLL_SECONDS)
+    return left
 
 
 class SubprocessRunner:
@@ -81,29 +145,41 @@ class SubprocessRunner:
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
                 env=build_environment(extra_env),
-                start_new_session=os.name == "posix",  # so a timeout can stop the whole process group
+                start_new_session=os.name == "posix",  # so everything it starts can be found and ended with it
             )
         except FileNotFoundError:
             return CommandResult(127, "", f"{argv[0]}: command not found")
         try:
             out, err = process.communicate(stdin, timeout=timeout)
         except subprocess.TimeoutExpired:
-            self._kill(process)
-            process.communicate()
+            self._end(process)
             raise CommandTimeout(f"{argv[0]} timed out after {timeout:g} s", argv) from None
+        except BaseException:  # a request to stop: the program has its own session, so nobody else tells it
+            self._end(process)
+            raise
         return CommandResult(
             process.returncode, out.decode("utf-8", errors="replace"), err.decode("utf-8", errors="replace")
         )
 
     @staticmethod
-    def _kill(process: subprocess.Popen[bytes]) -> None:
+    def _end(process: subprocess.Popen[bytes]) -> None:
+        """Kill the program and everything it started, wait until it is gone, and release its pipes."""
+        deadline = time.monotonic() + _KILL_WAIT_SECONDS
+        left: list[int] = []
         if os.name == "posix":
-            import signal
-
-            with contextlib.suppress(ProcessLookupError):
-                os.killpg(process.pid, signal.SIGKILL)
+            left = _kill_family(process.pid, deadline)
         else:
             process.kill()
+        try:
+            process.wait(timeout=max(0.0, deadline - time.monotonic()))
+        except subprocess.TimeoutExpired:
+            left = left or [process.pid]
+        if left:
+            log.error("killed programs (pids %s) are still there after %g s", left, _KILL_WAIT_SECONDS)
+        for stream in (process.stdin, process.stdout, process.stderr):
+            if stream is not None:
+                with contextlib.suppress(OSError):  # input it never read cannot be flushed any more
+                    stream.close()
 
 
 _MAX_STREAMED_LINE_BYTES = 64 * 1024
@@ -121,7 +197,7 @@ class Spawned(Protocol):
         ...
 
     def terminate(self) -> None:
-        """Ask it (and anything it started) to stop. Does nothing if it has already exited."""
+        """Ask it to stop. Does nothing if it has already exited."""
         ...
 
 
@@ -159,11 +235,13 @@ class _SpawnedProcess:
         return self._process.wait()
 
     def terminate(self) -> None:
+        if self._process.poll() is not None:
+            return  # gone and reaped: its number may belong to somebody else by now
         if os.name == "posix":
-            import signal
-
+            # The engine's own group. A tool the engine is running is in a session of its own; the engine ends that one
+            # when it is told to stop (SubprocessRunner).
             with contextlib.suppress(ProcessLookupError):
-                os.killpg(self._process.pid, signal.SIGTERM)  # the group: the engine and every tool it started
+                os.killpg(self._process.pid, signal.SIGTERM)
         else:
             self._process.terminate()
 

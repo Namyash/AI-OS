@@ -45,15 +45,38 @@ def test_blocking_database_work_runs_off_the_event_loop(
     ran_on_event_loop: list[bool] = []
     real_connect = migrate.connect
 
-    def observing_connect(path: object) -> sqlite3.Connection:
+    def observing_connect(path: object, **options: bool) -> sqlite3.Connection:
         try:
             asyncio.get_running_loop()
         except RuntimeError:  # no running loop in this thread: a worker thread, as intended
             ran_on_event_loop.append(False)
         else:
             ran_on_event_loop.append(True)
-        return real_connect(path)  # type: ignore[arg-type]
+        return real_connect(path, **options)  # type: ignore[arg-type]
 
     monkeypatch.setattr("backend.api.health.migrate.connect", observing_connect)
     assert client.get("/health", headers=auth).status_code == 200
     assert ran_on_event_loop == [False]
+
+
+def test_a_database_that_has_gone_is_reported_and_not_replaced_by_an_empty_one(
+    client: TestClient, auth: dict[str, str], settings: Settings
+) -> None:
+    for name in (
+        settings.database_path.name,
+        f"{settings.database_path.name}-wal",
+        f"{settings.database_path.name}-shm",
+    ):
+        (settings.data_dir / name).unlink(missing_ok=True)
+    response = client.get("/health", headers=auth)
+    assert response.status_code == 503 and response.json()["error"]["code"] == "database_unavailable"
+    assert not settings.database_path.exists(), "asking for the health of a database must not create one"
+
+
+def test_a_file_that_is_not_a_database_is_reported(
+    client: TestClient, auth: dict[str, str], settings: Settings
+) -> None:
+    for name in (f"{settings.database_path.name}-wal", f"{settings.database_path.name}-shm"):
+        (settings.data_dir / name).unlink(missing_ok=True)
+    settings.database_path.write_bytes(b"this is not a database, " * 100)
+    assert client.get("/health", headers=auth).status_code == 503

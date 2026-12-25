@@ -3,10 +3,21 @@ import { StateMark } from '../../components/StateMark';
 import type { ApiClient } from '../../services/api-client';
 import { acknowledgeRecoveryKey, revealRecoveryKey } from '../../services/install';
 import { useAttempt } from './useAttempt';
+import { useFocusWhenShown } from './useFocusWhenShown';
 
 interface RecoveryKeyPanelProps {
   client: ApiClient;
   refresh: () => Promise<void>;
+}
+
+function RecoveryKey({ value }: { value: string }) {
+  const box = useFocusWhenShown<HTMLFieldSetElement>();
+  return (
+    <fieldset ref={box} tabIndex={-1} className="recovery-key">
+      <legend className="visually-hidden">Recovery key</legend>
+      <code>{value}</code>
+    </fieldset>
+  );
 }
 
 /**
@@ -44,10 +55,7 @@ export function RecoveryKeyPanel({ client, refresh }: RecoveryKeyPanelProps) {
         </div>
       ) : (
         <>
-          <fieldset className="recovery-key">
-            <legend className="visually-hidden">Recovery key</legend>
-            <code>{key}</code>
-          </fieldset>
+          <RecoveryKey value={key} />
           <div className="install-field install-field--check">
             <input id={savedId} type="checkbox" checked={saved} onChange={(event) => setSaved(event.target.checked)} />
             <label htmlFor={savedId}>I have written the recovery key down and kept it safe.</label>

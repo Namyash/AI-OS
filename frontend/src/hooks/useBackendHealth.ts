@@ -44,8 +44,9 @@ export function retryDelayMs(failures: number, baseMs: number, maxMs: number): n
  * - While connected it re-checks every `pollIntervalMs`.
  * - After a failed check the state is `unreachable` and checks are retried with exponential backoff; the first
  *   success resets the backoff.
- * - A 401 ends in `unauthorized` and polling stops: this window has no valid session and the page cannot create one
- *   (the kiosk launcher installs it), so asking again would only be refused again.
+ * - A 401 is `unauthorized`: this window has no valid session. The page cannot create one, but the kiosk launcher can and
+ *   does (it renews the session, for example after the computer was suspended for longer than the session lasts), so the
+ *   check goes on at the slowest pace and the window recovers by itself once there is a session.
  * - A failure that is not an ApiError is shown as `unreachable` with cause `unexpected`, logged, and retried like
  *   any other failure; it never ends polling.
  *
@@ -94,7 +95,9 @@ export function useBackendHealth(
           return;
         }
         if (error.kind === 'unauthorized') {
+          failures = 0; // the backend did answer
           setHealth({ status: 'unauthorized' });
+          timer = setTimeout(check, retryMaxMs);
           return;
         }
         if (error.kind === 'aborted') {

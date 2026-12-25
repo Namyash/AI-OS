@@ -456,6 +456,8 @@ def _verify_the_shipped_configuration(run: Run) -> None:
     )
     assert count > 0
     assert f"{count} settings match" in run.results["sysctl-live"].detail
+    # Two interfaces, and three settings that are decided per interface.
+    assert "cover 6 more" in run.results["sysctl-live"].detail
     assert "vboxsf" in run.results["modules-blocked"].detail
     assert "input=1, forward=1, output=1" in run.results["nft-default-drop"].detail
     assert "3 configured base chains loaded as declared" in run.results["nft-default-drop"].detail
@@ -493,6 +495,19 @@ def _verify_ipv6_backend(run: Run) -> None:
     assert re.search(r"listens on \[::1\]:\d+ and nowhere else", run.results["backend-loopback-only"].detail)
 
 
+def _interfaces(live: dict[str, str], *extra_lines: str) -> Callable[[Sim], None]:
+    """A setting that every interface has its own copy of, configured as 0 with a pattern; ``live``: what each says."""
+
+    def arrange(sim: Sim) -> None:
+        sim.sysctl("net.sim.conf.*.redirects", "0", live_present=False, conf="91-extra.conf")
+        for name, value in live.items():
+            sim.write(sim.root / "proc" / "sys" / "net" / "sim" / "conf" / name / "redirects", value + "\n")
+        with (sim.root / "etc" / "sysctl.d" / "91-extra.conf").open("a", encoding="utf-8", newline="\n") as handle:
+            handle.writelines(f"{line}\n" for line in extra_lines)
+
+    return arrange
+
+
 def _arrange_shipped_configuration(sim: Sim) -> None:
     shutil.rmtree(sim.root / "etc")
     shutil.copytree(IMAGE_ETC / "modprobe.d", sim.root / "etc" / "modprobe.d")
@@ -506,7 +521,8 @@ def _arrange_shipped_configuration(sim: Sim) -> None:
             line = raw.split("#", 1)[0]
             if "=" in line:
                 key, value = (part.strip() for part in line.split("=", 1))
-                sim.write(sim.root / "proc" / "sys" / Path(*key.split(".")), value + "\n")
+                for concrete in [key.replace("*", name) for name in ("lo", "eth0")] if "*" in key else [key]:
+                    sim.write(sim.root / "proc" / "sys" / Path(*concrete.split(".")), value + "\n")
 
 
 SCENARIOS: list[Scenario] = [
@@ -684,9 +700,39 @@ SCENARIOS: list[Scenario] = [
         {"sysctl-live": "net.sim.gone: not readable"},
     ),
     Scenario(
-        "sysctl-wildcard-key",
+        "sysctl-pattern-stands-for-everything-it-matches",
+        _interfaces({"lo": "0", "eth0": "0", "wlan0": "0"}),
+        details={"sysctl-live": "4 settings match the live kernel; the patterns among them cover 3 more"},
+    ),
+    Scenario(
+        "sysctl-pattern-finds-the-one-interface-that-differs",
+        _interfaces({"lo": "0", "eth0": "1"}),
+        {"sysctl-live": "net.sim.conf.eth0.redirects: configured '0', live '1'"},
+    ),
+    Scenario(
+        "sysctl-pattern-leaves-a-setting-with-a-line-of-its-own-to-that-line",
+        _interfaces({"lo": "0", "eth0": "1"}, "net.sim.conf.eth0.redirects = 1"),
+        details={"sysctl-live": "5 settings match the live kernel; the patterns among them cover 1 more"},
+    ),
+    Scenario(
+        "sysctl-pattern-does-not-cover-what-a-minus-line-takes-out",
+        _interfaces({"lo": "0", "eth0": "1"}, "-net.sim.conf.eth0.redirects"),
+        details={"sysctl-live": "4 settings match the live kernel; the patterns among them cover 1 more"},
+    ),
+    Scenario(
+        "sysctl-pattern-with-a-line-of-its-own-is-still-held-to-that-line",
+        _interfaces({"lo": "0", "eth0": "0"}, "net/sim/conf/eth0/redirects = 1"),
+        {"sysctl-live": "net.sim.conf.eth0.redirects: configured '1', live '0'"},
+    ),
+    Scenario(
+        "sysctl-pattern-that-matches-nothing",
         lambda s: s.sysctl("net.sim.*.rp", "1", live_present=False, conf="91-extra.conf"),
-        {"sysctl-live": "wildcard keys are not supported"},
+        {"sysctl-live": "net.sim.*.rp: matches nothing in /proc/sys"},
+    ),
+    Scenario(
+        "sysctl-optional-pattern-that-matches-nothing",
+        lambda s: s.sysctl("net.sim.*.rp", "1", live_present=False, conf="91-extra.conf", prefix="-"),
+        details={"sysctl-live": "4 settings match the live kernel"},
     ),
     Scenario(
         "sysctl-multivalue-differs",

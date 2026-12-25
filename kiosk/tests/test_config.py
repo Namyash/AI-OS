@@ -53,6 +53,15 @@ def test_the_config_exit_status_is_the_backends() -> None:
     assert int(backend_value[1]) == EXIT_CONFIG
 
 
+def test_a_slow_machine_gets_the_time_a_healthy_start_takes_there() -> None:
+    """A limit that is reached starts everything again from zero: one that is too short means an empty screen for ever.
+
+    Measured with the real Chromium: on 5 % of a processor core the page was there after 300 s, on 8 % after 211 s.
+    """
+    assert config.DEFAULT_BROWSER_TIMEOUT >= 211 and config.DEFAULT_RENDER_TIMEOUT >= 211
+    assert config.DEFAULT_BROWSER_TIMEOUT + config.DEFAULT_RENDER_TIMEOUT >= 300
+
+
 @pytest.mark.skipif(os.name != "posix", reason="the defaults are POSIX paths: not absolute on this platform")
 def test_every_default_is_valid_on_the_image() -> None:
     settings = load_settings({})

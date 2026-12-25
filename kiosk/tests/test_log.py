@@ -122,3 +122,16 @@ def test_redaction_time_stays_linear_on_adversarial_input(hostile: str) -> None:
     started = time.perf_counter()
     redact(hostile)
     assert time.perf_counter() - started < 2.0
+
+
+@pytest.mark.parametrize(
+    ("text", "left"),
+    [
+        ('session_id="with a \\" quote inside" rest', "rest"),
+        ("secret='with a \\' quote inside' rest", "rest"),
+        ('token="cut off in the middle\nnext line', "next line"),
+    ],
+)
+def test_a_quoted_value_is_masked_whole_even_with_quotes_in_it_or_cut_off(text: str, left: str) -> None:
+    masked = redact(text)
+    assert "quote inside" not in masked and "in the middle" not in masked and masked.endswith(left)

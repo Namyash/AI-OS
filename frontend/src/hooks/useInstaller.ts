@@ -11,7 +11,7 @@ export const INSTALL_RETRY_MAX_MS = 15_000;
 
 /**
  * - `checking`: the first answer is not in yet.
- * - `unavailable`: there is no installer here (an installed system), or this window cannot ask (no session).
+ * - `unavailable`: there is no installer here (an installed system), or this window cannot ask yet (no session).
  * - `ready`: this is an installable live session. `contact` is `lost` while the backend does not answer, in which case
  *   `state` is the last thing it said; `refresh` asks again now.
  */
@@ -34,10 +34,11 @@ type Internal =
 /**
  * Asks the backend whether this session can be installed and follows the installation once there is one.
  *
- * It asks once. `available: false` and a 401 both end the question (`unavailable`): there is nothing to install from, and
- * the page cannot create a session, so asking again would only be refused again. Any other failure is retried with
- * backoff, keeping the last known state on screen with `contact: 'lost'`. While the installation is running the state is
- * re-read every `pollIntervalMs`; otherwise only when `refresh` is called (after the user did something).
+ * `available: false` ends the question: there is nothing to install from. Any failure is asked again, with backoff,
+ * keeping the last known state on screen with `contact: 'lost'`; so is a 401, at the slowest pace, because the kiosk
+ * launcher may install a new session at any time (see `useBackendHealth`) and a running installation must not vanish from
+ * the screen in between. While the installation is running the state is re-read every `pollIntervalMs`; otherwise only
+ * when `refresh` is called (after the user did something).
  */
 export function useInstaller(
   client: ApiClient,
@@ -75,13 +76,15 @@ export function useInstaller(
         if (lifetime.signal.aborted || (error instanceof ApiError && error.kind === 'aborted')) {
           return;
         }
-        if (error instanceof ApiError && error.kind === 'unauthorized') {
-          setView({ status: 'unavailable' });
-          return;
-        }
-        failures += 1;
-        setView((previous) => (previous.status === 'ready' ? { ...previous, contact: 'lost' } : previous));
-        timer = setTimeout(check, retryDelayMs(failures, retryBaseMs, retryMaxMs));
+        const signedOut = error instanceof ApiError && error.kind === 'unauthorized';
+        setView((previous) => {
+          if (previous.status === 'ready') {
+            return { ...previous, contact: 'lost' };
+          }
+          return signedOut ? { status: 'unavailable' } : previous;
+        });
+        failures = signedOut ? 0 : failures + 1;
+        timer = setTimeout(check, signedOut ? retryMaxMs : retryDelayMs(failures, retryBaseMs, retryMaxMs));
       }
     };
 

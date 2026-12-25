@@ -470,6 +470,14 @@ def test_a_mapping_that_is_not_dm_crypt_has_no_header_to_read(machine: FactsMach
     assert "luks_version" not in gathered and machine.cryptsetup_calls == []
 
 
+def test_a_mapping_whose_devices_cannot_be_listed_is_an_error(machine: FactsMachine) -> None:
+    (machine.root / "sys" / "dev" / "block" / "254:0" / "slaves" / "vda4").rmdir()
+    (machine.root / "sys" / "dev" / "block" / "254:0" / "slaves").rmdir()
+    gathered, error = collect(machine)
+    assert error is not None and "cannot list the devices under the mapping" in error
+    assert "backing" not in gathered and machine.cryptsetup_calls == []
+
+
 def test_the_last_mount_at_slash_is_the_one_in_effect(machine: FactsMachine) -> None:
     machine.mountinfo(
         "20 1 0:20 / / rw - overlay x rw\n"

@@ -1,11 +1,9 @@
 # Frontend
 
-Status: milestone M1.4b, frontend part. The application builds, is tested, and has been run in Chromium through the
-`npm run preview` proxy against the real backend (see [Verification record](#verification-record)). The page holds no
-credential: the kiosk launcher signs the window in with a session cookie, as specified in
-[KIOSK_SESSION_DESIGN](../architecture/KIOSK_SESSION_DESIGN.md). Serving of the UI by the backend, the launcher and the
-cookie have not been exercised together with this build; what is and is not verified is listed below. Nothing here
-changes what [DEVELOPMENT_STATUS.md](../../DEVELOPMENT_STATUS.md) says works end to end.
+Status: Phase 1. The interface is on the image and is used there by the end-to-end tests, in the real kiosk with real key
+presses. The page holds no credential: the kiosk launcher signs the window in with a session cookie, as specified in
+[KIOSK_SESSION_DESIGN](../architecture/KIOSK_SESSION_DESIGN.md). What works end to end is in
+[DEVELOPMENT_STATUS.md](../../DEVELOPMENT_STATUS.md).
 
 ## What it is
 
@@ -22,9 +20,9 @@ same session check as its API, and Chromium runs it full-screen in a kiosk (see 
 
 ## Setup
 
-Requires Node >= 20.18.1 (developed on 20.18.1). There is no npm minimum: use the npm that comes with your Node. Debian 13,
-the base of the image, packages Node 20 with npm 9, and `npm ci`, the tests and the build were run on that pair at M1.4a (see
-[Verification record](#verification-record)). Run npm only inside `frontend/`.
+Requires Node 20.19, 22.12 or 24, or a later release of these lines. There is no npm minimum: use the npm that comes with your
+Node. Debian 13, the base of the image, packages Node 20.19 with npm 9, and `scripts/test/run-offline.sh` installs, tests and
+builds on that pair. Run npm only inside `frontend/`.
 
 ```bash
 cd frontend
@@ -51,7 +49,7 @@ in `engines` that the image's own tools do not meet aborts `npm ci`, which is wh
 
 ### Backend during development
 
-`npm run dev` and `npm run preview` forward the paths in `BACKEND_PATHS` (`backend-proxy.ts`; today only `/health`) to the
+`npm run dev` and `npm run preview` forward the paths in `BACKEND_PATHS` (`backend-proxy.ts`: `/health` and everything under `/v1`) to the
 backend named by the environment variable `PAI_BACKEND_URL`. When it is unset the target is `http://127.0.0.1:8765`, the address
 the backend listens on when `PAI_HOST` and `PAI_PORT` are unset (`DEFAULT_PORT` in `backend/core/config.py`; a test keeps the
 two equal). If you start the backend with another `PAI_PORT`, set `PAI_BACKEND_URL` to match, in the shell or in `frontend/.env`
@@ -60,8 +58,13 @@ two equal). If you start the backend with another `PAI_PORT`, set `PAI_BACKEND_U
 The variable is read by the build tooling only and is never placed in the browser bundle. It must point at this computer
 (`127.0.0.1`, `localhost` or `[::1]`) because the proxy can attach your token to the requests it forwards: anything else makes
 the dev and preview servers refuse to start. `npm run build` and `npm test` do not use the proxy and ignore the variable. Add a
-path to `BACKEND_PATHS` when the backend gains an endpoint the UI uses. The dev server relaxes nothing in the app, but Vite's
-hot-reload client needs inline script, so the strict policy below is applied by `npm run preview`, not `npm run dev`.
+path to `BACKEND_PATHS` when the backend gains an endpoint the UI uses (a test fails for one that is missing). The dev server relaxes
+nothing in the app, but Vite's hot-reload client needs inline script, so the strict policy below is applied by `npm run preview`, not
+`npm run dev`.
+
+A page on the dev server names that server as its origin when it posts, which the backend would refuse as another site. The proxy
+gives a request from that page, and only from that page, the backend's own origin. A request from any other site keeps its `Origin` and is refused
+by the backend, so a web page open in your browser cannot act through a proxy that may be adding your token.
 
 ### Signing in during development
 
@@ -119,7 +122,7 @@ frontend/
       health.ts            the /health type and its runtime type guard
       guards.ts            isRecord, shared by the guards
     hooks/                 useBackendHealth (polling with backoff), useBrowserOnline, useInstaller (is this an installable live session, and how far is it)
-    components/            AppHeader, StatusBar, StateMark
+    components/            AppHeader, StatusBar, StartingView, StateMark
     features/
       conversation/        EmptyState, Composer (disabled), ConversationView
       model/               what the UI says about the model ("No model loaded")
@@ -147,7 +150,8 @@ Only this, nothing more:
   means and keeps `code` for diagnostics; a body that is not this shape does not change the outcome.
 - `401` (code `unauthorized`) means this window has no valid session.
 - The install routes of [API_DOCUMENTATION](API_DOCUMENTATION.md#install-endpoints), used only by the install wizard (below). `GET /v1/install/state`
-  answering `{"available": false}` (an installed system) or `401` ends the question: the page shows the conversation.
+  answering `{"available": false}` (an installed system) ends the question: the page shows the conversation. They get 20 s
+  for a reply instead of 5 s, because the backend itself waits up to 15 s for the install helper; a test keeps this order.
 
 The reply is checked at run time by the hand-written guard `isHealthResponse` (`services/health.ts`) because it comes from
 outside the page. A reply that fails the check is treated as a failure (`unreachable`, cause "unexpected reply"), never as
@@ -166,10 +170,10 @@ and `redirect: 'error'`. A redirect is therefore an error, so `/health` must be 
 3. **The client calls its own origin only.** A path that resolves to another origin (`//host`, an absolute URL, `/\host`) is
    refused before any request is made. The cookie is host-only and SameSite=Strict, so it would not travel to another site
    anyway, and the Content-Security-Policy below allows `connect-src 'self'` only.
-4. **A `401` is "no valid session", not a retry.** It means the window never had a session, it has expired (absolute lifetime), or
-   the backend restarted, which invalidates every session. The page cannot create one, so the status bar says so (see
-   [What the status bar means](#what-the-status-bar-means)) and polling stops. Reloading the page does not help by itself; only
-   whatever installs the cookie can restore it, which on the kiosk means restarting the session.
+4. **A `401` is "no valid session".** It means the window never had a session, it has expired (absolute lifetime), or the backend
+   restarted, which invalidates every session. The page cannot create one, so the status bar says so (see
+   [What the status bar means](#what-the-status-bar-means)). The kiosk launcher can, and does: it renews the session, for example after the
+   computer was suspended for longer than the session lasts. So the page keeps asking, every 30 s, and recovers by itself.
 
 What this does not do: HttpOnly keeps the session id out of reach of script in the page, but script in the page can still make
 same-origin requests that carry the cookie. What limits who can run script in the page is the Content-Security-Policy below
@@ -219,15 +223,16 @@ The contract for both sides is [KIOSK_SESSION_DESIGN](../architecture/KIOSK_SESS
   no unauthenticated route; answer `GET /health` as described; reply `401` with the uniform error body when there is no valid
   session. The UI needs no exemption for its static files.
 - **Kiosk launcher:** install the `pai_session` cookie before navigating to the plain endpoint URL, and install it again (a new
-  session) whenever it restarts the browser or the backend has restarted. The UI does nothing to recover on its own: after a
-  `401` it waits for the session to be restored.
+  session) before it expires, whenever it restarts the browser, and when the backend has restarted. After a `401` the UI keeps asking
+  slowly until there is a session again.
 
 ## The install wizard
 
 On a live session that can be installed, the backend answers `GET /v1/install/state` with `available: true` and the main surface is the wizard
 (`features/install/`), not the conversation. It renders **inside the same shell** (the header, the `.app-shell` and the status bar), because the boot
-self-check decides the kiosk is up by looking for exactly those. On an installed system, and when the page has no session, the question is answered
-once and the conversation stays.
+self-check decides the kiosk is up by looking for exactly those. Until the backend has answered, which takes a while on a slow computer, the main surface
+says only that the system is starting (`components/StartingView.tsx`). On an installed system the question is answered once and the conversation stays;
+without a session it is asked again slowly, and an installation that is running stays on screen in between.
 
 What is on screen follows the installer's own phase (`useInstaller`: read once, then every second while it runs, with backoff and "contact lost"
 shown while the backend does not answer), so a page reloaded half way lands where the installation is:
@@ -239,8 +244,13 @@ shown while the backend does not answer), so a page reloaded half way lands wher
 | `failed` | What went wrong (the installer's line), that the disk may be partly written, and the steps again from the top (the passphrase has to be typed again). |
 | `succeeded` | The recovery key on request, then (after the user says they have kept it) the restart. |
 
-Handling of secrets: the passphrase lives in the wizard's state from the moment it is typed until the installation has been started, is sent once and then
-cleared; it is never rendered as text, put in a URL or stored (web storage is forbidden to the whole page by the privacy test). The recovery key is held by
+Two things the wizard does not take for granted. **The answer to the start can get lost** although the installation began: the next look at the installer
+settles it, and a run that has already failed is reported like any other failure. When the answer does come, the page still stays on the last question, with
+nothing to press, until the installer says where it is: the first question must not come up in between. **The disk list can change**: a choice counts only while the list
+still has a disk of that name and size that can be used, so the wizard never sends a stale one, and never shows a radio button as chosen that is not.
+
+Handling of secrets: the passphrase lives in the wizard's state from the moment it is typed until the installation has been started (whoever says so: the
+answer to the start, or a later look at the installer), is sent once and then cleared; it is never rendered as text, put in a URL or stored (web storage is forbidden to the whole page by the privacy test). The recovery key is held by
 a component that exists only while the installer says it is waiting to be confirmed, so React drops it when the installer says it is confirmed. The rules
 for names and passphrases are the installer's, not the page's: the page only shows the length limits it was given and the installer's own sentence when it
 refuses something. What the wizard cannot do: pick a disk the installer would refuse, start with a name typed for another disk, or restart before the key
@@ -253,7 +263,7 @@ is confirmed (the installer enforces each; see [INSTALL_WIZARD_DESIGN](../archit
 | `connecting` | first `/health` call in flight | "Backend connecting" | none |
 | `connected` | valid `/health` reply | "Backend connected", "Version x.y.z" | re-checks every 15 s |
 | `unreachable` | no connection, no reply within 5 s, an error status other than 401, a reply that fails validation, or the check itself failing unexpectedly (for example a page with no usable origin) | "Backend unreachable" and which of those happened | retries after 1 s, then 2, 4, 8, 16, 30 s (cap); the first success resets this |
-| `unauthorized` | `401` | "No valid session", then "This window has no valid session with the assistant service. Restarting the session restores it." | stops polling |
+| `unauthorized` | `401` | "No valid session", then "This window has no valid session with the assistant service. Restarting the session restores it." | asks again every 30 s; recovers by itself once the launcher has installed a new session |
 
 The browser line reads "Browser reports online" or "Browser reports offline". It is what `navigator.onLine` says: that the
 browser believes a network interface is up. It is not a connectivity test and not a statement about the backend; on this OS
@@ -266,15 +276,19 @@ outbound traffic is blocked by default, so "online" does not mean the internet i
   typeface, chosen for legibility, set large and light for the empty-state heading. The header, conversation and status bar
   share one left edge.
 - **Shape before colour.** Status marks differ in shape as well as colour: solid is present, ring is absent (not an error),
-  dashed is in progress (it turns slowly, and stops under reduced motion), slashed is failed and retrying, barred is refused.
+  dashed is in progress (for the current installation step it moves on with each answer of the installer), slashed is failed and retrying, barred is refused.
   The disabled message box also has a dashed outline, the same "waiting" cue.
 - **Contrast.** `tests/tokens-contrast.test.ts` reads `src/styles/tokens.css` and checks, for light and dark, text >= 4.5:1
   and control outlines, status marks and the focus ring >= 3:1. Colour follows `prefers-color-scheme`; there is no manual switch.
-- **Keyboard and focus.** Everything that can take focus shows a 2 px ring. Today nothing is interactive (the message box and
-  Send are disabled, which is correct), so the only focusable thing is the conversation area when it scrolls, which Chromium
-  makes keyboard-focusable.
-- **Motion.** The only animation is the turning "connecting" mark, switched off by `prefers-reduced-motion`. A new animation
-  must add its own reduced-motion rule beside it.
+- **Keyboard and focus.** Everything that can take focus shows a 2 px ring. In the install wizard the heading of each page takes
+  the focus when the page appears, and so does the recovery key when it replaces the button that showed it (`useFocusWhenShown`),
+  so a screen reader announces them and the first Tab reaches the first control. On the assistant page nothing is interactive yet
+  (the message box and Send are disabled, which is correct), so the only focusable thing is the conversation area when it scrolls,
+  which Chromium makes keyboard-focusable.
+- **Motion.** Nothing is animated, and a test keeps it so. A virtual machine has no graphics card, so the processor draws every
+  frame: measured with the image's Chromium, one small turning mark took 31 % of a processor core for as long as the installation
+  ran, against 2 % without it. The current step's mark moves on once with each answer of the installer (every second) instead, and
+  stays still under `prefers-reduced-motion`.
 - **Size.** Designed for 1024x768 down to 800x600. On screens shorter than 44rem the vertical spacing tightens so the empty
   state fits without scrolling; below that the conversation area scrolls.
 
@@ -287,14 +301,17 @@ the node environment):
 |---|---|
 | `services/api-client.test.ts` | Plain same-origin GET with `credentials: 'same-origin'` and no `Authorization` header or URL secret; no cache, no referrer, no redirects; no request to another origin; 401 maps to `unauthorized` with its own wording (no token, URL or backend text); every other error kind; timeout and cancellation, and a request that was already cancelled is never handed to the transport. |
 | `services/health.test.ts` | `/health` guard accepts the contract and rejects malformed bodies; malformed replies fail as invalid. |
-| `hooks/useBackendHealth.test.tsx` | State transitions, poll interval, backoff doubling and cap, reset on success, 401 stops polling (also after it was connected, as after a backend restart) while a 403 is retried, unmount cancels; a failure that is not an `ApiError` is shown as unreachable, logged and retried instead of ending polling. |
+| `hooks/useBackendHealth.test.tsx` | State transitions, poll interval, backoff doubling and cap, reset on success, a 401 is asked again at the slowest pace and the window recovers when there is a session again, while a 403 is retried like any failure, unmount cancels; a failure that is not an `ApiError` is shown as unreachable, logged and retried instead of ending polling. |
 | `hooks/useBrowserOnline.test.tsx` | Follows the browser's online and offline events. |
 | `components/StatusBar.test.tsx` | Every backend state and cause is worded truthfully; the no-session copy names the problem and the way back and mentions no token, URL or address, and is not shown as retrying; browser line is labelled as browser-reported; a change updates the same polite live regions in place and does not move focus. |
 | `App.test.tsx` | The shell renders truthful states, including "No valid session" on a 401; "No model loaded" with reason; the empty state says the assistant is not available and promises no approval, storage or local-only guarantee; composer disabled with reason, linked to it, and unable to take focus; no navigation or invented controls; landmarks. |
-| `tests/backend-proxy.test.ts` | The proxy default equals the backend's default address (read from `backend/core/config.py`) and the one written in `.env.example` and here; the loopback-only guard on `PAI_BACKEND_URL` (look-alike hosts, credentials in the URL, other schemes, the message never echoes the value); the dev token file: read, trimmed, re-read for every request, missing, empty and malformed files send no header and warn once without echoing content, a relative path and a non-loopback target are refused before anything can be injected; `build` ignores the variables and the dev and preview servers share one proxy; the test runner does not load the proxy settings. |
-| `tests/dev-proxy.test.ts` | The real `vite.config.ts` dev server in front of a stand-in backend: the header reaches the backend and not the page, a replaced token file is picked up without a restart, a missing file or no variable forwards the request without a header. |
+| `tests/backend-proxy.test.ts` | The proxy default equals the backend's default address (read from `backend/core/config.py`) and the one written in `.env.example` and here; the loopback-only guard on `PAI_BACKEND_URL` (look-alike hosts, credentials in the URL, other schemes, the message never echoes the value); the dev token file: read, trimmed, re-read for every request, missing, empty and malformed files send no header and warn once without echoing content, a relative path and a non-loopback target are refused before anything can be injected; `build` ignores the variables and the dev and preview servers share one proxy; every path the UI calls is forwarded; the origin is rewritten for the dev server's own page and for nobody else; the test runner does not load the proxy settings. |
+| `tests/dev-proxy.test.ts` | The real `vite.config.ts` dev server in front of a stand-in backend: the header reaches the backend and not the page, a replaced token file is picked up without a restart, a missing file or no variable forwards the request without a header; a post from the page reaches the backend as its own page's, one from another site with its own origin. |
+| `hooks/useInstaller.test.tsx`, `features/install/*.test.ts(x)`, `services/install.test.ts` | The install wizard: every step, refusal and failure, a lost answer, a changed disk list, what is sent, and that neither secret stays in the page. |
+| `tests/installer-contract.test.ts` | Every step the installer has today reads as a sentence on the progress page; the page waits longer for the installer than the backend does. |
+| `tests/layout-contract.test.ts` | Every area that scrolls holds the hidden texts in it, so the page itself never gets a second scrollbar; no style sheet animates anything. |
 | `tests/production-bundle.test.ts` | A real production build with the dev variables set to marker values: no variable name, path, token, proxy target, `Authorization` or `Bearer` text in any output file. |
-| `tests/package-contract.test.ts` | `engines` names no npm version; the lockfile records the same engines. |
+| `tests/package-contract.test.ts` | Every package of the lock file accepts the Node versions `engines` names, and `engines` includes Debian's; it names no npm version; the lock file records the same engines. |
 | `tests/architecture.test.ts` | The layering above: each folder imports only the folders it may; nothing under `src/` imports from outside `src/`. |
 | `tests/tokens-contrast.test.ts` | WCAG AA contrast of the tokens in both themes. |
 | `tests/privacy-contract.test.ts` | Static privacy guards (network only in the API client, no storage, no credential handling, no absolute or protocol-relative URLs, no inline script or style), the guards' own detection of the leaks they exist for, the entry page, and the Content-Security-Policy (including that this document quotes it). |
@@ -304,7 +321,9 @@ built app in a browser, not by these tests.
 
 ## Verification record
 
-Recorded at M1.4b (frontend part), on Node 20.18.1 with npm 10.8.2 (Windows).
+Recorded at M1.4b (frontend part), on Node 20.18.1 with npm 10.8.2 (Windows). Since then the type check, the lint, the tests and
+the build are part of `scripts/test/run-offline.sh`; the numbers of the last run are in
+[DEVELOPMENT_STATUS](../../DEVELOPMENT_STATUS.md).
 
 - **Checks:** `npm run typecheck`, `npm test` (13 files, 249 tests), `npm run lint`, `npm run build` and `npm audit` (0
   vulnerabilities) pass. Mutation check, in a scratch copy: 31 deliberate breaks of the token-file, session and privacy code
@@ -324,28 +343,28 @@ Recorded at M1.4b (frontend part), on Node 20.18.1 with npm 10.8.2 (Windows).
 - **Debian 13 (trixie) toolchain, Node 20.19.2 with npm 9.2.0, in a throwaway container, at M1.4a (209 tests then):** `npm ci`,
   typecheck, tests, build and lint passed; before the `engines` change the same `npm ci` stopped with `EBADENGINE`. Not repeated
   at M1.4b.
-- **Not run:** the UI served by the backend, the launcher installing the cookie, the Chromium kiosk, the strict policy against the
-  backend's own headers, a screen reader.
+- **Not run at M1.4b:** the UI served by the backend, the launcher installing the cookie, the Chromium kiosk, the strict policy against the
+  backend's own headers, a screen reader. All but the last have been run since, on the image.
 
 ## Known limits
 
 - **No model, no chat.** The message box cannot be enabled: there is no model runtime and no backend endpoint for chat. Adding
   them replaces `features/model/modelStatus.ts` with real data and gives `Composer` a submit handler.
-- **A lost session is not recovered by the page.** After a `401` the page stops polling and shows "No valid session"; it
-  continues only after whatever installs the cookie has done so and the page is loaded again. A backend restart ends every
-  session, so on the kiosk the launcher must start a new one.
+- **The page cannot end a lost session by itself.** After a `401` it shows "No valid session" and asks again every 30 s; it recovers as
+  soon as whatever installs the cookie has done so. A backend restart ends every session, so on the kiosk the launcher must start a new one.
 - **The cookie is ambient authority inside the page.** HttpOnly hides the session id from script but not from the requests
   script can make (see [Session contract](#session-contract)); the Content-Security-Policy and the absence of third-party code
   are what limit that.
 - **Development token file.** `PAI_DEV_TOKEN_FILE` gives the dev and preview proxies the same power as the token to anyone
   who can reach those servers; they listen on `127.0.0.1` only and refuse a non-loopback backend, so this is limited to local accounts that can open that port.
-- **Only `/health` exists.** The UI calls nothing else; `BACKEND_PATHS` and the client grow with the backend.
+- **Only `/health` and the install routes exist.** The UI calls nothing else; `BACKEND_PATHS` and the client grow with the backend.
 - **English only.** Text is hard-coded; there is no translation layer. The bundled font covers Latin and Latin Extended; other
   scripts typed by a user render in a system font.
-- **Dependency versions are bounded by Node 20.18.1.** Vite 7 and later and ESLint 10 need Node >= 20.19; Vitest 5 needs
-  Node >= 22.12; `@testing-library/jest-dom` 7 needs Node >= 22. The pins are Vite 6.4.5, Vitest 4.1.12, jest-dom 6.9.1,
-  and Biome 2.6.6 in place of ESLint (every ESLint 9 release is deprecated on npm, and ESLint 10 requires Node >= 20.19, which `engine-strict` refuses). jsdom
-  is pinned to 26.1.0, the last release of the 26 line; its dependency `whatwg-encoding` prints a deprecation notice on install
-  (development only, nothing from it ships). Revisit the pins when the image's Node is newer.
+- **Dependency versions are bounded by the image's Node, 20.19.** Vitest 5 needs Node >= 22.12 and `@testing-library/jest-dom` 7
+  needs Node >= 22. The pins are Vite 6.4.6, Vitest 4.1.12, jest-dom 6.9.1, jsdom 27.4.0, and Biome 2.6.6 in place of ESLint.
+  Vite 7 would run on that Node and was not taken: nothing here needs it. Revisit the pins when the image's Node is newer.
+- **Run `npm audit` before a release.** It needs a network, so the offline tests cannot. On 2026-12-24 it named four packages of
+  the development tools (Vite, `ws`, `parse5` and jsdom, which uses the last two); all were updated, the built interface stayed
+  the same byte for byte, and it is at 0 again. `npm audit --omit=dev` (what ships) had been 0 all along.
 - **Development server is not CSP-strict** (hot reload needs inline script); use `npm run preview` to see production behaviour.
-- **Not exercised yet:** the Chromium kiosk, serving by the backend with cookie authentication, and assistive technology.
+- **Not exercised yet:** assistive technology (a screen reader), and a real display: the end-to-end tests read the emulated one.

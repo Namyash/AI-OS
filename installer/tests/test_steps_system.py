@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import pytest
 
+from installer.accounts import SystemFiles, live_user
 from installer.context import InstallContext
 from installer.errors import CommandError, InstallerError, SafetyError, VerificationError
 from installer.runner import CommandResult
@@ -235,21 +236,67 @@ def prepared_for_live_removal() -> tuple[FakeSystem, InstallContext]:
 
 
 def test_the_live_user_is_read_from_live_config_else_defaults_and_must_exist() -> None:
-    system, ctx = prepared_for_live_removal()
-    assert configure.discover_live_user(ctx) == "user"
+    system, _ = prepared_for_live_removal()
+    installed = SystemFiles(system, (ROOT,))
+    assert live_user(installed) == "user"
     system.files[f"{ROOT}/etc/live/config.conf.d/user.conf"] = 'export LIVE_USERNAME="kiosk"\n'
-    assert configure.discover_live_user(ctx) is None  # configured, but no such account
+    assert live_user(installed) is None  # configured, but no such account
     system.files[f"{ROOT}/etc/passwd"] += "kiosk:x:1002:1002::/home/kiosk:/bin/bash\n"
-    assert configure.discover_live_user(ctx) == "kiosk"
+    assert live_user(installed) == "kiosk"
     del system.files[f"{ROOT}/etc/live/config.conf.d/user.conf"]
-    assert configure.discover_live_user(ctx) == "user"  # live-config's own default
+    assert live_user(installed) == "user"  # live-config's own default
+    system.files[f"{ROOT}/etc/live/config.conf"] = "LIVE_USERNAME=kiosk\n"
+    assert live_user(installed) == "kiosk"  # the main file counts as well as the directory
 
 
 def test_an_invalid_live_user_name_in_the_image_is_refused() -> None:
     system, ctx = prepared_for_live_removal()
     system.files[f"{ROOT}/etc/live/config.conf.d/user.conf"] = 'LIVE_USERNAME="a;b"\n'
     with pytest.raises(InstallerError, match="not a valid account name"):
-        configure.discover_live_user(ctx)
+        configure.remove_live_session(ctx)
+    assert not system.commands("chroot"), "nothing is deleted under a name that cannot be one"
+
+
+def test_an_image_without_a_live_user_or_getty_settings_has_nothing_to_remove() -> None:
+    system, ctx = prepared_for_live_removal()
+    for path in [p for p in system.files if p.startswith(f"{ROOT}/etc/systemd/")]:
+        del system.files[path]
+    system.files[f"{ROOT}/etc/passwd"] = "root:x:0:0::/root:/bin/bash\n"
+    assert "removed the live user (none found)" in configure.remove_live_session(ctx)
+    assert not any("userdel" in call.argv for call in system.calls)
+
+
+def test_an_empty_getty_drop_in_directory_is_not_an_automatic_login() -> None:
+    system, ctx = prepared_for_live_removal()
+    base = f"{ROOT}/etc/systemd/system"
+    for path in [p for p in system.files if p.startswith(base)]:
+        del system.files[path]
+    system.dirs.add(f"{base}/getty@tty1.service.d")
+    system.files[f"{base}/getty@tty3.service.d/notes.txt"] = "autologin"  # systemd reads *.conf only
+    assert "removed 0 autologin drop-in(s)" in configure.remove_live_session(ctx)
+
+
+def test_comments_and_blank_lines_in_the_shadow_file_are_not_accounts() -> None:
+    system, ctx = finished_configuration()
+    system.files[f"{ROOT}/etc/shadow"] += "\n# a comment\n"
+    configure.verify_accounts(ctx)
+
+
+def test_an_installed_system_without_a_shadow_file_fails_verification() -> None:
+    system, ctx = finished_configuration()
+    del system.files[f"{ROOT}/etc/shadow"]
+    with pytest.raises(VerificationError, match="no readable /etc/shadow"):
+        configure.verify_accounts(ctx)
+
+
+def test_the_layers_cannot_be_found_when_the_mount_table_cannot_be_read() -> None:
+    class Unreadable(FakeSystem):
+        def read_text(self, path: str) -> str:
+            raise OSError("unreadable")
+
+    with pytest.raises(SafetyError) as caught:
+        copy.discover_live_layers(Unreadable.live_machine())
+    assert caught.value.reason == "mount-table-unreadable"
 
 
 def test_live_removal_deletes_the_user_purges_installed_live_packages_and_removes_leftovers() -> None:
@@ -259,7 +306,7 @@ def test_live_removal_deletes_the_user_purges_installed_live_packages_and_remove
     argvs = [c.inner for c in system.calls[before:]]
     assert argvs[0] == ["userdel", "--remove", "user"]
     assert argvs[2] == [
-        "apt-get", "--yes", "--quiet", "purge",
+        "apt-get", "--yes", "--quiet", "--option", "Dpkg::Use-Pty=0", "purge",
         "live-boot", "live-boot-doc", "live-boot-initramfs-tools", "live-config", "live-config-systemd", "live-tools",
     ]  # fmt: skip
     assert argvs[3][:5] == ["rm", "-rf", "--one-file-system", "--", "/etc/live"]

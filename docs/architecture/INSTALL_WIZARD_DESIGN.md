@@ -41,7 +41,10 @@ kiosk browser ──(session cookie, same origin)──► pai-backend  (user pa
 - One request per connection: a single JSON line of at most 16 KiB, a single JSON line back. Requests are validated against a closed set
   of operations; nothing a client sends is ever a command, a path or a plan fragment.
 - Its sandbox is the one of `pai-install-auto.service` (same measured waivers), plus `LimitCORE=0`.
-- A request body is never logged. The passphrase is registered with the log redaction filter the moment it arrives.
+- A request body is never logged. The passphrase is registered with the log redaction filter before the engine is started and taken out again
+  when the engine has ended, so the helper holds it no longer than it has to mask it.
+- The deadline (5 s) is for a whole request, not for each piece of it: there is one connection at a time, and a caller that sent a byte now and
+  then would keep everybody else out.
 
 ### Operations
 
@@ -65,7 +68,9 @@ try again); a succeeded one may not, so one boot cannot wipe a second disk after
 
 - the disk the engine's safety rules refuse (`resolve_target`: the live medium, anything mounted or in use, under 16 GiB, partitions, mapper devices);
 - `confirm_name` that is not the resolved disk's name (the user did not confirm *this* disk);
-- `size_bytes` different from what the user was shown (the disk list changed between listing and starting, for example a device was plugged in).
+- `size_bytes` different from what the user was shown (the disk list changed between listing and starting, for example a device was plugged in);
+- a `username` that an account or a group of the image already has (`backup`, `games`, `staff`, ...): `useradd` would refuse it near the end, when
+  the disk has long been erased. The engine asks the same question itself, as its `check-account` step.
 
 The plan uses `passphrase_source: "stdin"`, `after: "none"` and the engine's default key derivation. The plan file holds no secret; the
 passphrase goes to the child's standard input and is not kept by the helper afterwards.

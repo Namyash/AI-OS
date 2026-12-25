@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+import threading
 from collections.abc import Callable, Iterator
 from typing import Any
 
@@ -16,6 +17,7 @@ from backend.core.install_helper import HelperAbsent, HelperRefusal, HelperUnrea
 from backend.core.logging import redact_text
 from backend.tests.api.support import PORT, client_for
 
+HANG_TIMEOUT = 30.0  # seconds to wait for what must come: only a test that hangs takes this long
 ORIGIN = f"http://127.0.0.1:{PORT}"
 PASSPHRASE = "correct horse battery staple 42"  # noqa: S105 - a test value
 RECOVERY_KEY = "ABCD-EFGH-JKLM-NPQR-STUV-WXYZ-2345-6789"
@@ -294,6 +296,38 @@ def test_the_passphrase_is_released_even_when_the_helper_refuses(
     assert redact_text(PASSPHRASE) == PASSPHRASE
 
 
+def test_one_start_request_does_not_end_the_masking_of_another(
+    client: TestClient, auth: dict[str, str], helper: FakeHelper
+) -> None:
+    """A double click, or two windows: the second request ends first, while the first still carries its passphrase."""
+    first_is_waiting, first_may_go_on = threading.Event(), threading.Event()
+    masked: list[str] = []
+
+    def during(_op: str, fields: dict[str, object]) -> None:
+        if fields["passphrase"] == PASSPHRASE:
+            first_is_waiting.set()
+            assert first_may_go_on.wait(HANG_TIMEOUT)
+            masked.append(redact_text(PASSPHRASE))
+
+    helper.during = during
+    first = threading.Thread(target=lambda: post(client, auth, "/v1/install", BODY))
+    first.start()
+    assert first_is_waiting.wait(HANG_TIMEOUT)
+    post(client, auth, "/v1/install", {**BODY, "passphrase": "another passphrase entirely"})
+    first_may_go_on.set()
+    first.join(HANG_TIMEOUT)
+    assert masked == ["[REDACTED]"]
+    assert redact_text(PASSPHRASE) == PASSPHRASE
+
+
+def test_a_passphrase_too_short_to_mask_still_gets_the_helpers_own_answer(
+    client: TestClient, auth: dict[str, str], helper: FakeHelper
+) -> None:
+    helper.answers["start"] = HelperRefusal("refused", "passphrase must be at least 12 characters", "invalid-input")
+    response = post(client, auth, "/v1/install", {**BODY, "passphrase": "short"})
+    assert response.status_code == 422 and response.json()["error"]["reason"] == "invalid-input"
+
+
 def test_the_code_never_logs_the_passphrase_or_the_recovery_key_even_before_redaction(
     client: TestClient, auth: dict[str, str], helper: FakeHelper, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -324,6 +358,15 @@ def test_the_recovery_key_is_relayed_not_cached_and_masked_in_logs_until_acknowl
     acknowledged = post(client, auth, "/v1/install/acknowledge")
     assert acknowledged.json()["recovery_key"] == "acknowledged"
     assert redact_text(RECOVERY_KEY) == RECOVERY_KEY
+
+
+@pytest.mark.parametrize("answer", [{"recovery_key": ""}, {"recovery_key": "ABC"}, {"recovery_key": None}, {}])
+def test_an_answer_without_a_real_key_is_a_fault_of_the_helper_not_a_crash(
+    client: TestClient, auth: dict[str, str], helper: FakeHelper, answer: dict[str, Any]
+) -> None:
+    helper.answers["recovery-key"] = answer
+    response = post(client, auth, "/v1/install/recovery-key")
+    assert response.status_code == 502 and response.json()["error"]["code"] == "install_helper_unavailable"
 
 
 def test_the_recovery_key_is_fetched_with_post_never_get(client: TestClient, auth: dict[str, str]) -> None:

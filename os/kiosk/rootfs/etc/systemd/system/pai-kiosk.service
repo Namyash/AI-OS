@@ -4,7 +4,7 @@
 # pai-lint: waive ProcSubset: Chromium reads /proc/meminfo, /proc/cpuinfo and /proc/sys; with ProcSubset=pid the browser exits at start (measured). ProtectProc=invisible still hides every other account's processes.
 # pai-lint: waive RestrictNamespaces: Chromium's own sandbox puts each renderer in new user, pid and network namespaces. Measured: allowing only two of the three, or none, ends in "No usable sandbox" and the browser exits; --no-sandbox would be the only way out. Exactly those three are allowed, not mount, ipc, uts or cgroup.
 # pai-lint: waive MemoryDenyWriteExecute: V8 (Chromium's JavaScript engine) needs memory that is writable and then executable. Measured: with MemoryDenyWriteExecute=yes the browser starts but never renders the page.
-# pai-lint: waive SystemCallFilter: Chromium's sandbox setup calls chroot (in @privileged, which the baseline removes). Measured: with the baseline filter the browser exits with "No usable sandbox"; @system-service plus chroot is enough. The filter stays an allow list and a denied call fails with EPERM instead of killing the process.
+# pai-lint: waive SystemCallFilter: Chromium's sandbox setup calls chroot (in @privileged, which the baseline removes). Measured: with the baseline filter the browser exits with "No usable sandbox"; @system-service plus chroot is enough. mincore is allowed for the log's sake: every few minutes the browser asks which of its own memory is loaded, and each refusal is an error line (measured: 140 of the 166 lines it wrote in seven minutes, none with the call allowed). Since Linux 5.2 the call tells nothing about files the caller could not write to. The filter stays an allow list and a denied call fails with EPERM instead of killing the process.
 [Unit]
 Description=Private AI OS kiosk (cage and Chromium on tty1)
 Documentation=file:///opt/pai/kiosk/launcher.py
@@ -95,7 +95,7 @@ RestrictSUIDSGID=yes
 LockPersonality=yes
 MemoryDenyWriteExecute=no
 SystemCallArchitectures=native
-SystemCallFilter=@system-service @sandbox chroot
+SystemCallFilter=@system-service @sandbox chroot mincore
 SystemCallErrorNumber=EPERM
 
 [Install]

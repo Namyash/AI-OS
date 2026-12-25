@@ -4,6 +4,7 @@ Follows ``kiosk/log.py`` without importing it. The installer handles two secrets
 key. Neither may reach a log line, an event or an error message, whatever code path formats it: literal secrets
 registered with ``register_secret`` are masked wherever they appear, and so is the value of a ``key=value`` pair whose
 key names a credential. Redaction also runs on everything the command runner captures before it is logged or raised.
+A long-running holder (the install helper) takes a secret out again with ``unregister_secret`` when it needs it no more.
 """
 
 from __future__ import annotations
@@ -11,6 +12,7 @@ from __future__ import annotations
 import logging
 import re
 import sys
+import threading
 from typing import TextIO
 
 REDACTED = "[REDACTED]"
@@ -18,19 +20,30 @@ LOGGER_NAME = "installer"
 _MIN_SECRET_LENGTH = 8
 _CREDENTIAL_WORDS = "token|secret|password|passphrase|credential|recovery"
 _CREDENTIAL_PAIR = re.compile(
-    rf"""(?<![\w.-])((?=[\w.-]*(?:{_CREDENTIAL_WORDS}))[\w.-]+)(\s*[:=]\s*)("[^"]*"|'[^']*'|\S+)""",
-    re.IGNORECASE,
+    rf"""(?<![\w.-])((?=[\w.-]*(?:{_CREDENTIAL_WORDS}))[\w.-]+)(\s*[:=]\s*)"""
+    # A quoted value (with escaped quotes in it), one that is never closed (a cut-off line: to its end), or one word.
+    r"""("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|["'][^\r\n]*|\S+)""",
+    re.IGNORECASE | re.DOTALL,
 )
 
 _secrets: frozenset[str] = frozenset()
+_registry_lock = threading.Lock()  # for writers; readers take the set as it is
 
 
 def register_secret(value: str) -> None:
     """Mask ``value`` wherever it appears from now on."""
-    global _secrets  # process-wide registry; rebuilt rather than mutated, so readers need no lock
+    global _secrets  # process-wide registry
     if len(value) < _MIN_SECRET_LENGTH:
         raise ValueError(f"a registered secret must be at least {_MIN_SECRET_LENGTH} characters")
-    _secrets = _secrets | {value}
+    with _registry_lock:
+        _secrets = _secrets | {value}
+
+
+def unregister_secret(value: str) -> None:
+    """Stop masking ``value`` and drop the reference to it. A value that is not registered is ignored."""
+    global _secrets
+    with _registry_lock:
+        _secrets = _secrets - {value}
 
 
 def redact(text: str) -> str:

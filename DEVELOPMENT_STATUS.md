@@ -1,10 +1,10 @@
 # Development Status
 
-Last updated: 2026-11-16. Read this first when resuming. The history on `main` is `Initial commit of Private AI OS` (not made by the assistant), `Phase 1: kiosk session handoff and encrypted LUKS2 installer (M1.2-M1.5)` and `Add the install wizard (M1.5b), driven end to end through the real kiosk`; the first two are on `origin/main`, the wizard commit was local only when this was written (check `git status -sb` for the current state).
+Last updated: 2026-12-25 (the full review of Phase 1). Read this first when resuming. The history on `main` is `Initial commit of Private AI OS` (not made by the assistant), `Phase 1: kiosk session handoff and encrypted LUKS2 installer (M1.2-M1.5)`, `Add the install wizard (M1.5b), driven end to end through the real kiosk` and `Fix the bugs found by the full review of Phase 1, each with a test`, besides two notes about commits. `git status -sb` says how much of it is on `origin/main`.
 
 ## Where we are
 
-Phase 0 is complete. Phase 1 (bootable Linux foundation) is **in progress: M1.1 to M1.5 are done and verified under QEMU; the install wizard (M1.5b) is done and was driven end to end through the real kiosk under QEMU; M1.6 is not done.** Phase 2 (local AI) has not started and must not until Phase 1's acceptance criteria are met.
+Phase 0 is complete. Phase 1 (bootable Linux foundation) is **in progress: M1.1 to M1.5b are done and verified under QEMU, including the install wizard driven end to end through the real kiosk; the only open item is the recorded manual run on VMware and VirtualBox (M1.6), which needs a person with those hypervisors.** Phase 2 (local AI) has not started and must not until Phase 1's acceptance criteria are met.
 
 | Milestone | State | Evidence |
 |---|---|---|
@@ -12,11 +12,74 @@ Phase 0 is complete. Phase 1 (bootable Linux foundation) is **in progress: M1.1 
 | M1.1 build foundation | Done | ISO builds, checksum verified, policy tests |
 | M1.2 boot self-check + QEMU boot harness | Done | Real boots under QEMU: `PAI-SELFCHECK\|RESULT\|PASS` |
 | M1.3 backend service + hardened systemd unit | Done | Unit tests on Python 3.12 and Debian 3.13; verified on the booted image |
-| M1.4a frontend shell | Done | 249 tests, typecheck, lint, build, `npm audit` 0 |
+| M1.4a frontend shell | Done | Tests, typecheck, lint, build, `npm audit` 0 |
 | M1.4b kiosk, UI served by the backend, session handoff, live-login lock | Done in QEMU | Self-check 16/16 on the live ISO |
 | **M1.5 installer engine, encrypted install, boot, unlock** | **Done in QEMU (engine and test flow)** | Full install, BIOS boot, UEFI boot, wrong-passphrase test: see below |
 | **M1.5b install wizard in the kiosk** | **Done in QEMU: driven by keystrokes through the real kiosk** | Helper, backend routes, UI, units and the wizard run: see below |
-| M1.6 VMware / VirtualBox runs | **Not started; needs a human with those hypervisors** | |
+| M1.6 VMware / VirtualBox runs | **Kit ready; the run needs a human with those hypervisors** | `docs/installation/HYPERVISORS.md` (recipes, results table), `scripts/vm/make_vmx.py` (tested) |
+
+## Full review of Phase 1 (2026-12-24)
+
+Everything built so far was read again and tested, every bug found was reproduced first and then fixed, and each fix has a test that fails without
+it. All tests that need no virtual machine, no network and no privileged container now run with one command, on Debian and as an ordinary user:
+`bash scripts/test/run-offline.sh`. A test file that is not part of it makes it fail.
+
+What was found and fixed, by area (the list is in `CHANGELOG.md`, "found by the full review"):
+- **Installer:** stopping it could leave the encrypted volume open. The running tool went on, a second stop signal cut the clean-up short, and a
+  lost progress reader skipped it. The last piece was found because one test failed once on a busy machine: `apt-get` gives `dpkg` a session of its
+  own, so killing the tool's process group did not reach it, and a killed program is not gone at once. Account names the system already uses were
+  refused only after the disk had been erased. A passphrase that cannot be typed at the unlock prompt was accepted. A disk with a mounted btrfs
+  file system counted as free.
+- **Backend and database:** an audit row could be rewritten with `INSERT OR REPLACE`; the search index could go out of step; secrets with quotes in
+  them were masked only in part; the health check created an empty database.
+- **Kiosk and interface:** on a slow computer the screen could stay empty for ever (a browser that needed more than a minute was started again from
+  zero each time; found when the boot test ran on a very busy machine, then measured with the real Chromium on a limited processor); a frozen page
+  stayed for ever; a corrected clock could leave the window signed out for hours; a lost answer to "start" left the passphrase in the page and hid a
+  failure; the page gave up on the installer before the backend did; the progress page had two scrollbars and a screen reader was not told when the
+  recovery key appeared (both found by looking closely at the pictures and the real page). Two more were found by reading the log of a run that had
+  passed: after "Erase the disk and install" the first question came up again for some seconds, and 84 % of the browser's log lines were refusals of
+  one harmless question about its own memory.
+- **System:** the redirect settings had no effect on real network interfaces; VMware's shared-folder client was on the image against the policy.
+- **Tests themselves:** the kiosk's integration test had not been able to start since the installer was added to the image; a policy test for the
+  shared-folder client could not fail; the installer's real-tools test hid a crash of its helper thread.
+
+What was verified, on this state unless it says otherwise:
+- Offline run on Debian 13 (Python 3.13, Node 20.19, no network, not root): **3,762 passed, 0 failed** (Python 3,390: backend 969, kiosk 374,
+  installer 666, security 501, boot harness 654, self-check script 223, as root 3; interface 372, with typecheck, lint and build). 99% of the lines and
+  branches of the Python code are run by a test; the rest is mostly interface stubs and program entry points.
+- 108 deliberate breakages (81 in the system and its tools, 27 in the interface), each undoing one fix or one rule, were each noticed by a test.
+- Every Python suite also passes on two or three processors shared with ten busy programs. Four tests had failed once on the busy machine because they
+  gave up after one second or measured by the clock on the wall; how tests wait now is in `docs/development/DEVELOPMENT.md`.
+- The installer's disk steps with the real tools (42 checks) and the kiosk with the real cage and Chromium (19 checks).
+- The programs that run the disk tools, inside the real sandbox of both installer units under systemd 257 (44 tests in each).
+- Debian's own `systemd-analyze verify`, `nft` and ShellCheck have nothing against any unit, the ruleset or any script (now part of the offline run); a
+  fresh `pip install -e ".[dev]"` works as the README says.
+- **The ISO** (627 MB), under QEMU, 11 tests, all passed. It was built before the last two fixes (the first question that came up again, the browser's
+  log lines). The ISO built after them, from the next commit, which also changes how the interface looks, passed the same 11 tests. It starts from
+  its own menu through BIOS and through UEFI and shows the installer (`tests/end_to_end/test_start_menu_iso.py`, new: until now every test loaded the
+  kernel past the menu); a plain start passes the self-check 16/16; the wizard is driven by key presses from the disk to the restart, and the system it
+  installed is unlocked at its own screen and shows the assistant; the unattended installation finishes all 25 steps, its result starts through BIOS
+  and UEFI with 18/18, and a wrong passphrase does not open it.
+- Not verified: VMware, VirtualBox, real hardware, a real display (see below).
+
+`npm audit` named four packages of the development tools (none ships in the image); they were updated, and the built interface stayed the same byte for
+byte.
+
+## Closing Phase 1 (2026-11-16)
+
+What was added to finish what could be finished from this machine:
+- **Hypervisor kit (M1.6 preparation):** `docs/installation/HYPERVISORS.md` (VMware and VirtualBox recipes, how to read the boot self-check inside a hypervisor with a serial port written to a file, and the results table with the clipboard, drag and drop and shared-folder checks in bold) and `scripts/vm/make_vmx.py`, which writes a locked-down VMware file (20 tests: every isolation key present, values that could change the file's meaning refused). **Not run against VMware or VirtualBox**: neither is installed here, and VMware ignores a key it does not know, so the recipe tells the person to confirm in the product's own settings window.
+- **Wider host-sharing lockdown:** the module block grew from `vboxsf` to every folder-sharing channel (`vmhgfs`, `9p`, `9pnet`, `9pnet_virtio`, `virtiofs`). Verified on the booted image: `modules-blocked` lists all six and the live self-check is 16/16.
+- **Kiosk egress rule (a known gap, closed):** `meta skuid "pai-ui" oifname != "lo" drop` ahead of every accept in the firewall. Verified with the real `nft` (valid with the account, refused as a whole without it, which is why a test ties the rule to the account the image creates) and on the booted image (ruleset loaded as declared, `kiosk-ready` passes).
+- **The plan's "first-boot wizard"** is the install wizard (account, passphrase, recovery key, before the first boot); a sign-in belongs to Phase 2 (decision and reason in `docs/architecture/PHASE1_PLAN.md`).
+
+What was verified:
+- On the ISO rebuilt with these changes (2026-11-16): live boot 2 passed (self-check 16/16) and the install wizard end to end 3 passed in 32 minutes.
+- Debian 13, non-root, full suite: **2739 passed, 5 skipped, 0 failed**. After that run only documents and two labels plus one printed command in `scripts/vm/make_vmx.py` were corrected; on that final tree (2026-12-23) `tests/security` is 465 passed, 3 skipped, and `test_selfcheck_script.py` is 217 passed. Ruff check and format clean (217 files).
+- Windows dev host, final tree: `tests/security` 458 passed, 10 skipped. The full Windows run was **stopped at about 77%, so it has no complete result**. Up to there: the 18 known Git Bash results in `test_installer_component.py`, and one timing-sensitive case (`backend-unit-reaches-active-while-the-script-waits`) that failed on the loaded machine and passes alone and on Debian. Do not run `test_selfcheck_script.py` in parallel parts on Windows: process start is so slow there that nearly every case times out.
+- **Not verified:** anything on VMware or VirtualBox, including the commands in `HYPERVISORS.md` (neither product is on this machine).
+
+Left open on purpose, in `docs/security/SECURITY.md` ("Known gaps"): the launcher and the browser sharing one account (a design change), a local process taking the backend's port while it is down (needs socket activation), unauthenticated connections not time-limited, the unencrypted `/boot` (needs Secure Boot), anything on a real display or real hardware, and everything that needs the two hypervisors.
 
 ## M1.5b: the install wizard (2026-11-14)
 
@@ -62,6 +125,8 @@ Real bugs found only by the real install and fixed at the root (each has a regre
 
 ## What was verified (other)
 
+(Numbers of M1.5, kept as a record; the current ones are in "Full review of Phase 1" above.)
+
 - Full default suite on the Windows dev host: **2280 passed, 90 skipped, 6 deselected, 1 failed, 17 errors** in 11m41s. All 18 non-passing results are in `tests/end_to_end/test_installer_component.py`, which runs Linux shell scripts under Git Bash: they fail only on this host (Git Bash maps `/tmp` to a Windows path, and `python3` is not on PATH there). The same tests pass on Debian (next line). Ruff check and format clean (190 files).
 - Backend, kiosk, installer, security and the fast end-to-end tests inside `debian:trixie-slim` (Python 3.13.5, Debian's python3-fastapi/uvicorn/pydantic, Node, non-root): **1981 passed, 4 skipped, 0 failed** (the skips need root).
 - Earlier milestones' evidence still stands (frontend 249 tests; backend, kiosk and security suites on Debian 13; kiosk end-to-end in a container; live ISO 16/16).
@@ -71,9 +136,8 @@ Real bugs found only by the real install and fixed at the root (each has a regre
 
 - **Anything on VMware Workstation or VirtualBox**, or real hardware. QEMU (software emulation) is neither. The installer has only ever written to virtual disks.
 - The install test used small key-derivation settings so it finishes under emulation; the production defaults (cryptsetup's argon2id) were not exercised in a boot. `luksDump` shows argon2id either way.
-- No wizard: passphrase and disk are given by a plan file. The unattended path can hold the passphrase in a plain file (`passphrase_source: plan`).
+- The unattended path can hold the passphrase in a plain file (`passphrase_source: plan`).
 - The kiosk on a real display (see `docs/security/SECURITY.md`, Known gaps).
-- After the last test run, no further changes were made to the shipped image (only docs).
 
 ## Architecture decisions made in M1.5
 
@@ -92,17 +156,22 @@ Real bugs found only by the real install and fixed at the root (each has a regre
 
 ## Known issues and deferred findings
 
-See the "Known gaps" table in `docs/security/SECURITY.md`. New with M1.5b: install routes are open to anything holding a session or the token on a live session (R18); the passphrase and key cross loopback HTTP. New with M1.5: `/boot` unencrypted; plan-file passphrase for unattended use; a failed install leaves the disk partly formatted; the installer is untested on real hardware and hypervisors. Older ones remain (launcher and Chromium share one account; no `meta skuid` rule for `pai-ui`; port squatting only narrowed; kiosk untested on a real display).
+See the "Known gaps" table in `docs/security/SECURITY.md`. New with M1.5b: install routes are open to anything holding a session or the token on a live session (R18); the passphrase and key cross loopback HTTP. New with M1.5: `/boot` unencrypted; plan-file passphrase for unattended use; a failed install leaves the disk partly formatted; the installer is untested on real hardware and hypervisors. Older ones remain (launcher and Chromium share one account; port squatting only narrowed; kiosk untested on a real display).
 
 ## Process notes
 
 - The account's 5-hour and weekly usage limits stopped large agent runs several times. Prefer few focused agents; run builds and boots directly; resume stopped agents from their saved state; finish small remaining work directly.
 - Real runs found what unit tests could not (four bugs in the install flow). Reproducing a failure in a container with the real unit under real systemd took minutes where a rebuild cycle takes 25.
+- The tests to trust are `scripts/test/run-offline.sh` (about 5 minutes) and, for a release, the three commands under "What it leaves out" in
+  `docs/development/DEVELOPMENT.md`. A test that fails once on a busy machine is worth a look: of nine in the full review, one was a real bug in the
+  installer, and the others were tests that gave up too early. The installer's real-tools test cannot run twice at the same time (one mapping name per kernel).
+- Two boot tests at once are possible since the kiosk waits longer for the browser (2026-12-24: 1 h 28 min and 1 h 16 min side by side, all passed;
+  before that the wizard run failed for lack of time). One after another on a quiet machine each takes a third of that.
 - Do not run heavy tests while a boot test runs: software emulation slows about tenfold on a loaded host. Transient network and Docker-disk errors can fail a build; retry once before debugging.
-- Backend and end-to-end tests need the project's `.venv` interpreter on Windows (`.venv/Scripts/python.exe -m pytest`; the system Python has no FastAPI); the installer and frontend-free suites run with any Python. The non-root Debian 13 run is: `debian:trixie-slim`, `python3 python3-pytest python3-fastapi python3-uvicorn python3-pydantic python3-httpx python3-yaml nodejs npm rsync`, the tree copied in without `.venv`, `node_modules`, `dist` and `.git`, then `python3 -B -m pytest backend/tests kiosk/tests installer/tests tests` as an unprivileged user (about 3.5 minutes).
+- Backend and end-to-end tests need the project's `.venv` interpreter on Windows (`.venv/Scripts/python.exe -m pytest`; the system Python has no FastAPI); the installer and frontend-free suites run with any Python.
 - Python's `Path.write_text` on Windows writes CRLF; the repository is LF (`.gitattributes`) and Biome fails the Markdown it formats. Write with `write_bytes` or convert after (a file that was LF must stay LF).
 - On Windows the `bash` on PATH may be the WSL launcher with no distribution; tests look for Git Bash. A few tests that compare Linux paths fail on Windows only (Git Bash maps `/tmp`) and pass on Debian: judge those scripts on Debian.
 
 ## Next recommended milestone
 
-First-boot account and model choice (Phase 2 prerequisites: how the account created by the engine, with a locked password, signs in), then M1.6: ask the user to run the ISO and the wizard install in VMware and VirtualBox and record the integration lockdown checklist. Consider committing the work first.
+Run the hypervisor kit (`docs/installation/HYPERVISORS.md`) on VMware and VirtualBox and fill in its results table: that closes Phase 1. Then Phase 2 (local models), where the question of how a person signs in to the assistant is first needed. Consider committing and pushing the work first.

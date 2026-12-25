@@ -4,18 +4,8 @@
   height: 1rem;
 }
 
-.state-mark--dashed {
-  animation: state-mark-turn 6s linear infinite;
-}
-
-@keyframes state-mark-turn {
-  to {
-    transform: rotate(360deg);
-  }
-}
-
 @media (prefers-reduced-motion: reduce) {
-  .state-mark--dashed {
-    animation: none;
+  .state-mark circle {
+    transform: none;
   }
 }

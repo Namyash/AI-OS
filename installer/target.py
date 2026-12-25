@@ -66,7 +66,7 @@ def resolve_target(spec: TargetSpec, host: Host) -> Target:
 
     tree = _device_tree(host, name)
     mounts = _mount_table(host)
-    _refuse_live_medium(real, tree, mounts)
+    _refuse_live_medium(host, real, tree, mounts)
     _refuse_in_use(host, real, tree, mounts)
 
     size = _read_int(host, f"{SYS_BLOCK}/{name}/size", real) * SECTOR_BYTES
@@ -141,6 +141,20 @@ def _add_holders(host: Host, sysfs_dir: str, name: str, tree: _DeviceTree, depth
         _add_holders(host, holder_dir, name, tree, depth + 1)
 
 
+def _devices_under(host: Host, mount: Mount) -> set[str]:
+    """The device numbers ``mount`` rests on.
+
+    The mount table's own number is enough for a filesystem on one device. btrfs reports an anonymous number of its own
+    ("0:52") that matches no disk; the device is then only in the table's source column.
+    """
+    devts = {mount.devt}
+    if mount.source.startswith(f"{DEV}/"):
+        source = host.devt(host.realpath(mount.source))
+        if source is not None:
+            devts.add(source)
+    return devts
+
+
 def _mount_table(host: Host) -> list[Mount]:
     try:
         return parse_mountinfo(host.read_text(MOUNTINFO))
@@ -148,9 +162,9 @@ def _mount_table(host: Host) -> list[Mount]:
         raise SafetyError("mount-table-unreadable", f"cannot read {MOUNTINFO}") from None
 
 
-def _refuse_live_medium(real: str, tree: _DeviceTree, mounts: list[Mount]) -> None:
+def _refuse_live_medium(host: Host, real: str, tree: _DeviceTree, mounts: list[Mount]) -> None:
     for mount in mounts:
-        if is_live_mount(mount) and mount.devt in tree.devts:
+        if is_live_mount(mount) and _devices_under(host, mount) & tree.devts:
             raise SafetyError(
                 "live-medium", f"{real} is, contains or backs the live medium (mounted at {mount.mountpoint})"
             )
@@ -158,7 +172,7 @@ def _refuse_live_medium(real: str, tree: _DeviceTree, mounts: list[Mount]) -> No
 
 def _refuse_in_use(host: Host, real: str, tree: _DeviceTree, mounts: list[Mount]) -> None:
     for mount in mounts:
-        if mount.devt in tree.devts:
+        if _devices_under(host, mount) & tree.devts:
             raise SafetyError("mounted", f"{real} (or something on it) is mounted at {mount.mountpoint}")
     try:
         swap_paths = parse_swaps(host.read_text(SWAPS))

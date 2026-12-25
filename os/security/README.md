@@ -3,6 +3,8 @@
 Security baseline copied into the image: firewall, sysctl, module lockdown, later AppArmor. Overlay root: `rootfs/`.
 
 - `rootfs/etc/nftables.conf`, `sysctl.d/`, `modprobe.d/`: the firewall, kernel hardening and host-integration lockdown.
+- `rootfs/etc/dpkg/dpkg.cfg.d/pai-no-host-sharing` and `hooks/0110-remove-host-sharing.hook.chroot`: keep the programs that share files
+  with the host, which `open-vm-tools` brings along, off the image.
 - `rootfs/usr/lib/pai/security-selfcheck.sh` and `pai-selfcheck.service`: the boot self-check (16 checks: the firewall, modules,
   sysctl, listeners, the backend, the kiosk, credentials in process state, default passwords). It only runs when the kernel command
   line has `pai.selfcheck=1`, as the unprivileged account `pai-selfcheck` with the three read-only capabilities its checks need.

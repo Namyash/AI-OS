@@ -30,4 +30,5 @@ Installs the ISO onto a blank disk under QEMU and boots the result; how to run i
 | `install_harness.py` | Host side: configuration, the throwaway volume, the media / install / boot / wrong-passphrase steps in locked-down containers (reuses `boot_harness.stream_container`) |
 | `container_install.py` | Inside the container: builds `plan.iso` (volume `PAI-PLAN`) and the sparse target disk, boots the ISO with both, boots the installed disk through BIOS or OVMF |
 | `test_install_iso.py` | The `e2e` test (`-m e2e`; skips without Docker or an ISO) |
+| `test_start_menu_iso.py` | The `e2e` test of the first thing a person sees: the ISO starts from the optical drive through its own menu, under BIOS and UEFI, up to the installer's first page |
 | `test_install_plan.py`, `test_install_console.py`, `test_install_harness.py`, `test_container_install.py`, `test_installer_component.py` | Fast tests, no Docker; the last also runs `os/installer`'s `install-auto.sh` under bash with fakes |

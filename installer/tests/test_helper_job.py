@@ -9,9 +9,11 @@ from typing import Any
 
 import pytest
 
+from installer import log
 from installer.helper import errors
 from installer.helper.errors import HelperError
 from installer.helper.job import FAILED, IDLE, RUNNING, SUCCEEDED
+from installer.log import redact
 from installer.tests.fakes import GIB, FakeSystem
 from installer.tests.helper_support import (
     PLAN_PATH,
@@ -211,6 +213,9 @@ def test_an_engine_that_cannot_be_started_is_reported_and_leaves_the_job_idle() 
         ({"hostname": "bad host!"}, "invalid-input"),
         ({"passphrase": "short"}, "invalid-input"),
         ({"passphrase": "a" * 20}, "invalid-input"),
+        ({"passphrase": "contrase\u00f1a-segura"}, "invalid-input"),
+        ({"username": "staff"}, "invalid-input"),
+        ({"username": "daemon"}, "invalid-input"),
     ],
 )
 def test_start_refuses_what_the_engines_own_rules_refuse_before_anything_is_written(
@@ -327,3 +332,77 @@ def test_a_restart_the_system_does_not_accept_is_reported_as_unavailable() -> No
     job.acknowledge()
     system.fail_on("systemctl", stderr="Access denied")
     assert refusal_of(job.reboot).code == errors.UNAVAILABLE
+
+
+# ------------------------------------------------------------------------------------------------ odd machines
+def test_a_machine_without_a_live_system_is_refused_before_the_engine_starts() -> None:
+    system = FakeSystem.live_machine()
+    system.mounts = [mount for mount in system.mounts if mount[2] != "squashfs"]
+    job, _, launcher = make_job(system)
+    error = refusal(job)
+    assert (error.code, error.reason) == (errors.REFUSED, "no-live-system") and launcher.spawned == []
+
+
+def test_an_image_whose_accounts_cannot_be_read_is_reported_as_unavailable() -> None:
+    system = FakeSystem.live_machine()
+    for tree in system.source_trees.values():
+        del tree["/etc/group"]
+    job, _, launcher = make_job(system)
+    assert refusal(job).code == errors.UNAVAILABLE and launcher.spawned == []
+
+
+def test_an_engine_that_cannot_be_stopped_still_ends_the_run_as_failed(log_buffer: io.StringIO) -> None:
+    class Unstoppable(FakeLauncher):
+        def spawn(self, argv, *, stdin, cwd):
+            child = super().spawn(argv, stdin=stdin, cwd=cwd)
+            child.lines = lambda: (_ for _ in ()).throw(RuntimeError("boom"))  # type: ignore[method-assign]
+            child.terminate = lambda: (_ for _ in ()).throw(PermissionError("no"))  # type: ignore[method-assign]
+            return child
+
+    system = FakeSystem.live_machine()
+    job, _, _ = make_job(system, Unstoppable(system))
+    job.start(**START_ARGUMENTS)
+    wait_for_phase(job, FAILED)
+    assert "could not be stopped" in log_buffer.getvalue()
+
+
+def test_step_events_that_make_no_sense_change_nothing_and_the_list_stays_bounded() -> None:
+    system = FakeSystem.live_machine()
+    events = [
+        plan_event(*(f"step-{number}" for number in range(100))),
+        step_event("", "start"),
+        step_event("step-1", "sideways"),
+        {"event": "step", "name": 5, "state": "start"},
+        step_event("one-too-many", "start"),
+        {"event": "weather"},
+        result_event(True),
+    ]
+    job, _, _ = make_job(system, FakeLauncher(system, events))
+    job.start(**START_ARGUMENTS)
+    wait_for_phase(job, SUCCEEDED)
+    progress = job.state()["progress"]
+    assert len(progress) == 64 and {entry["state"] for entry in progress} == {"pending"}
+
+
+def test_only_the_documented_error_codes_exist() -> None:
+    with pytest.raises(ValueError, match="unknown helper error code"):
+        HelperError("made-up", "x")
+
+
+def test_the_passphrase_is_masked_while_the_engine_runs_and_forgotten_when_it_has_ended() -> None:
+    """The design's promise: "not kept by the helper afterwards". The list of masked secrets counts as keeping it."""
+    gate = threading.Event()
+    system = FakeSystem.live_machine()
+    job, _, _ = make_job(system, FakeLauncher(system, gate=gate, hold_after=1))
+    job.start(**START_ARGUMENTS)
+    assert redact(f"x {PASSPHRASE}") == "x [REDACTED]"
+    gate.set()
+    wait_for_phase(job, SUCCEEDED)
+    assert PASSPHRASE not in log._secrets
+
+
+def test_the_passphrase_is_forgotten_when_the_engine_could_not_be_started() -> None:
+    system = FakeSystem.live_machine()
+    job, _, _ = make_job(system, FakeLauncher(system, refuse_to_start=True))
+    refusal(job)
+    assert PASSPHRASE not in log._secrets

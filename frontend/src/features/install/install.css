@@ -3,6 +3,7 @@
  * only where something needs attention (--attention) or is destructive (--danger). The column matches the conversation's.
  */
 .install {
+  position: relative; /* see base.css: text for screen readers only must not stretch the page */
   min-height: 0;
   overflow-y: auto;
   scrollbar-color: var(--control-border) transparent;
@@ -239,6 +240,7 @@
   margin: var(--space-1) 0 0;
   color: var(--ink-muted);
   font-size: var(--text-small);
+  overflow-wrap: anywhere;
 }
 
 /* ---- progress */

@@ -37,7 +37,13 @@ def _is_int(value: object) -> bool:
 
 
 def _text(limit: int) -> Callable[[object], bool]:
-    return lambda value: isinstance(value, str) and len(value.encode("utf-8")) <= limit
+    def accepts(value: object) -> bool:
+        try:
+            return isinstance(value, str) and len(value.encode("utf-8")) <= limit
+        except UnicodeEncodeError:  # half of a surrogate pair: JSON can spell it, but it is not text
+            return False
+
+    return accepts
 
 
 # Field name -> the check its value must pass, per operation. Every field of an operation is required.
@@ -64,7 +70,7 @@ def parse_request(raw: bytes) -> tuple[str, dict[str, Any]]:
         raise HelperError(errors.BAD_REQUEST, "the request is too large")
     try:
         document = json.loads(raw.decode("utf-8"))
-    except (UnicodeDecodeError, ValueError):
+    except (ValueError, RecursionError):  # not UTF-8, not JSON, a number too long to read, or nested too deeply
         raise HelperError(errors.BAD_REQUEST, "the request is not valid JSON") from None
     if not isinstance(document, dict) or not isinstance(document.get("op"), str):
         raise HelperError(errors.BAD_REQUEST, "the request must be a JSON object with an operation")
@@ -106,7 +112,8 @@ class Dispatcher:
         except Exception:  # the boundary: a bug must answer "internal" and say nothing else
             log.exception("operation %s failed unexpectedly", op)
             return _encode({"ok": False, "error": {"code": errors.INTERNAL, "message": "the helper failed"}})
-        log.info("operation %s done", op)
+        # The page asks for the state every second of an installation. Logged, that would bury every line that matters.
+        log.log(logging.DEBUG if op == "state" else logging.INFO, "operation %s done", op)
         return _encode({"ok": True, "result": result})
 
     def _start(self, **fields: Any) -> dict[str, Any]:

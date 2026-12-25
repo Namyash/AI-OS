@@ -93,3 +93,9 @@ def test_resolve_uids_names_the_account_that_is_missing() -> None:
 def test_the_real_lookup_finds_root_where_accounts_exist() -> None:
     pwd = pytest.importorskip("pwd")
     assert resolve_uids(["root"]) == frozenset({pwd.getpwnam("root").pw_uid}) == frozenset({0})
+
+
+def test_the_stop_signal_ends_the_process_with_success() -> None:
+    with pytest.raises(SystemExit) as stop:
+        cli._stop(15, None)
+    assert stop.value.code == EXIT_OK

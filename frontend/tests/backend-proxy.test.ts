@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -136,6 +136,22 @@ describe('backendProxy', () => {
     }
   });
 
+  it('forwards every path the UI calls, so the whole page works on the dev server', () => {
+    const services = join(frontendRoot, 'src', 'services');
+    const called = readdirSync(services)
+      .filter((name) => name.endsWith('.ts') && !name.endsWith('.test.ts'))
+      .flatMap((name) => [
+        ...readFileSync(join(services, name), 'utf8').matchAll(/client\.(?:get|post)\(\s*'(\/[^']*)'/g),
+      ])
+      .map((match) => match[1] ?? '');
+
+    expect(called).toContain('/health');
+    expect(called).toContain('/v1/install/state');
+    const forwarded = (path: string) =>
+      BACKEND_PATHS.some((prefix) => path === prefix || path.startsWith(`${prefix}/`));
+    expect(called.filter((path) => !forwarded(path))).toEqual([]);
+  });
+
   it('uses the default target when the variable is not set', () => {
     expect(Object.values(backendProxy({}))[0]).toMatchObject({ target: DEFAULT_BACKEND_URL });
   });
@@ -197,22 +213,47 @@ describe('readDevToken', () => {
   });
 });
 
-describe(`backendProxy with ${DEV_TOKEN_FILE_VARIABLE}`, () => {
-  type Request = { setHeader(name: string, value: string): void };
+type Request = { setHeader(name: string, value: string): void };
+type Handler = (request: Request, incoming: { headers: Record<string, string> }) => void;
 
-  /** What the proxy does to one request on its way to the backend: the headers it sets. */
-  function forward(options: ProxyOptions): Map<string, string> {
-    const handlers: Array<(request: Request) => void> = [];
-    const proxy = { on: (_event: string, handler: (request: Request) => void) => handlers.push(handler) };
-    options.configure?.(proxy as unknown as Parameters<NonNullable<ProxyOptions['configure']>>[0], options);
+/** What the proxy does to one request on its way to the backend: the headers it sets. */
+function forward(options: ProxyOptions, incoming: Record<string, string> = {}): Map<string, string> {
+  const handlers: Handler[] = [];
+  const proxy = { on: (_event: string, handler: Handler) => handlers.push(handler) };
+  options.configure?.(proxy as unknown as Parameters<NonNullable<ProxyOptions['configure']>>[0], options);
 
-    const headers = new Map<string, string>();
-    for (const handler of handlers) {
-      handler({ setHeader: (name, value) => headers.set(name, value) });
-    }
-    return headers;
+  const headers = new Map<string, string>();
+  for (const handler of handlers) {
+    handler({ setHeader: (name, value) => headers.set(name, value) }, { headers: incoming });
   }
+  return headers;
+}
 
+describe('the origin of a forwarded request', () => {
+  const TARGET = 'http://127.0.0.1:9000';
+  const options = () => Object.values(backendProxy({ [BACKEND_URL_VARIABLE]: TARGET }))[0] as ProxyOptions;
+
+  it.each(['127.0.0.1:5173', 'localhost:5173', '[::1]:5173'])(
+    "is the backend's own for the page this server served at %s",
+    (host) => {
+      expect(forward(options(), { host, origin: `http://${host}` }).get('Origin')).toBe(TARGET);
+    },
+  );
+
+  it.each([
+    ['another web site', { host: '127.0.0.1:5173', origin: 'http://evil.example' }],
+    ['another port of this computer', { host: '127.0.0.1:5173', origin: 'http://127.0.0.1:3000' }],
+    ['a page without an origin', { host: '127.0.0.1:5173', origin: 'null' }],
+    ['a web site whose name was pointed at this computer', { host: 'evil.example', origin: 'http://evil.example' }],
+    ['a name that is not one', { host: 'a b', origin: 'http://a b' }],
+    ['a request that names no origin', { host: '127.0.0.1:5173' }],
+    ['a request that names no host', { origin: 'http://127.0.0.1:5173' }],
+  ])('is left alone for %s, so the backend can refuse it', (_name, incoming) => {
+    expect(forward(options(), incoming as Record<string, string>).has('Origin')).toBe(false);
+  });
+});
+
+describe(`backendProxy with ${DEV_TOKEN_FILE_VARIABLE}`, () => {
   function proxyFor(tokenFile: string | undefined, warn: (message: string) => void = () => undefined): ProxyOptions {
     const env: Record<string, string> = { [BACKEND_URL_VARIABLE]: 'http://127.0.0.1:9000' };
     if (tokenFile !== undefined) {
@@ -226,10 +267,7 @@ describe(`backendProxy with ${DEV_TOKEN_FILE_VARIABLE}`, () => {
   }
 
   it.each([undefined, '', '   '])('adds nothing when the variable is %j', (value) => {
-    const options = proxyFor(value);
-
-    expect(options.configure).toBeUndefined();
-    expect(forward(options).size).toBe(0);
+    expect(forward(proxyFor(value)).size).toBe(0);
   });
 
   it('adds the token from the file as a bearer Authorization header', () => {
@@ -390,7 +428,10 @@ describe('vite.config.ts', () => {
 
     const config = viteConfig({ command: 'serve', mode: 'development' });
 
-    expect(config.server?.proxy).toEqual(backendProxy({ [BACKEND_URL_VARIABLE]: 'http://127.0.0.1:9000' }));
+    expect(Object.keys(config.server?.proxy ?? {})).toEqual([...BACKEND_PATHS]);
+    for (const options of Object.values(config.server?.proxy ?? {})) {
+      expect(options).toMatchObject({ target: 'http://127.0.0.1:9000', changeOrigin: true });
+    }
     expect(config.preview?.proxy).toBe(config.server?.proxy);
     expect(config.server?.host).toBe('127.0.0.1');
     expect(config.preview?.host).toBe('127.0.0.1');
@@ -406,11 +447,11 @@ describe('vite.config.ts', () => {
       [config.server, config.preview].flatMap((section) => Object.values(section?.proxy ?? {}));
     expect(entries(withFile)).not.toHaveLength(0);
     for (const options of entries(withFile)) {
-      expect(options).toMatchObject({ configure: expect.any(Function) });
+      expect(forward(options as ProxyOptions).get('Authorization')).toBe(`Bearer ${FAKE_TOKEN}`);
     }
     expect(entries(without)).not.toHaveLength(0);
     for (const options of entries(without)) {
-      expect(options).not.toHaveProperty('configure');
+      expect(forward(options as ProxyOptions).has('Authorization')).toBe(false);
     }
   });
 });

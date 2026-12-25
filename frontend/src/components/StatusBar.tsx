@@ -39,8 +39,8 @@ function describeBackend(health: BackendHealth): StatusLine {
         detail: `${unreachableDetail(health)} Retrying.`,
       };
     case 'unauthorized':
-      // The backend answered 401. The session is installed by whatever started this window, so the way back is to
-      // restart that session; the page cannot repair it and does not retry.
+      // The backend answered 401. The session is installed by whatever started this window, so the page cannot repair
+      // it: it asks again slowly (useBackendHealth) and recovers by itself once there is a session.
       return {
         mark: 'barred',
         tone: 'danger',

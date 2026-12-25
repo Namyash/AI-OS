@@ -12,6 +12,9 @@ the recovery key is registered when it is handed out and released when the user 
 from __future__ import annotations
 
 import logging
+from collections.abc import Iterator
+from contextlib import contextmanager
+from secrets import token_hex
 from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, Response
@@ -26,14 +29,11 @@ from backend.core.errors import (
     ValidationFailed,
 )
 from backend.core.install_helper import HelperAbsent, HelperRefusal, HelperUnreachable, InstallHelper
-from backend.core.logging import register_secret, unregister_secret
+from backend.core.logging import MIN_SECRET_LENGTH, register_secret, unregister_secret
 
 logger = logging.getLogger(__name__)
 
-_PASSPHRASE_OWNER = "install-passphrase"  # noqa: S105 - a registry handle, not a password
 _RECOVERY_KEY_OWNER = "install-recovery-key"
-# Registered secrets must be this long (core.logging); a shorter passphrase is refused by the helper anyway.
-_MIN_REGISTERED_LENGTH = 8
 
 
 class Rules(BaseModel):
@@ -80,7 +80,8 @@ class Disks(BaseModel):
 
 
 class RecoveryKey(BaseModel):
-    recovery_key: str
+    # An empty or tiny "key" is not one, and could not be masked in the logs either.
+    recovery_key: str = Field(min_length=MIN_SECRET_LENGTH)
 
 
 class Empty(BaseModel):
@@ -103,6 +104,24 @@ class StartInstall(BaseModel):
 
 async def _no_store(response: Response) -> None:
     response.headers["Cache-Control"] = "no-store"
+
+
+@contextmanager
+def _masked_in_logs(passphrase: str) -> Iterator[None]:
+    """Mask ``passphrase`` in every log line while the call that carries it runs.
+
+    The registration has a handle of its own, so two calls at once cannot end each other's masking. A passphrase too
+    short to be registered is refused by the helper anyway.
+    """
+    if len(passphrase) < MIN_SECRET_LENGTH:
+        yield
+        return
+    owner = f"install-passphrase-{token_hex(8)}"
+    register_secret(passphrase, owner=owner)
+    try:
+        yield
+    finally:
+        unregister_secret(owner)
 
 
 def _call(helper: InstallHelper, op: str, **fields: object) -> dict[str, Any]:
@@ -158,14 +177,8 @@ def install_router(helper: InstallHelper) -> APIRouter:
 
     @router.post("", status_code=202, response_model=InstallState)
     def start(request: StartInstall) -> InstallState:
-        owner_registered = len(request.passphrase) >= _MIN_REGISTERED_LENGTH
-        if owner_registered:
-            register_secret(request.passphrase, owner=_PASSPHRASE_OWNER)
-        try:
+        with _masked_in_logs(request.passphrase):
             return _shaped(InstallState, _call(helper, "start", **request.model_dump()), "start")
-        finally:
-            if owner_registered:
-                unregister_secret(_PASSPHRASE_OWNER)
 
     @router.post("/recovery-key", response_model=RecoveryKey)
     def recovery_key() -> RecoveryKey:

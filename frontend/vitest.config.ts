@@ -11,6 +11,10 @@ export default defineConfig({
     environment: 'jsdom',
     environmentOptions: { jsdom: { url: 'http://localhost:3000/' } },
     setupFiles: ['./src/test/setup.ts'],
+    // Only a test that hangs takes this long. Vitest's own 5 s is less than a busy machine may need to start a dev server.
+    testTimeout: 60_000,
+    // A worker that does not start within a minute is an error, and one for each processor was too many for a busy machine.
+    maxWorkers: '50%',
     include: ['src/**/*.test.{ts,tsx}', 'tests/**/*.test.ts'],
     restoreMocks: true,
     unstubGlobals: true,
