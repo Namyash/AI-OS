@@ -318,9 +318,30 @@ def test_only_the_recovery_key_page_is_not_photographed() -> None:
     assert [name for name, keep in kept.items() if not keep] == ["recovery-key"]
 
 
-def test_a_second_picture_is_taken_while_the_installation_runs() -> None:
-    script = play(stage_named("installing"), "Installing step 3 of 24")
-    assert script.saved == ["05b-installing-later"] and script.now >= 60
+def test_the_steps_must_come_on_the_screen_while_the_installation_runs() -> None:
+    script = play(
+        stage_named("installing"), "Installing Starting", f"Installing step 1 of 25 {wizard.FIRST_STEP_LABEL}"
+    )
+    assert script.saved == ["05b-installing-later"] and script.looks == 2
+
+
+def test_an_installation_page_that_goes_on_saying_that_it_starts_is_a_failure() -> None:
+    with pytest.raises(StageError, match=f"{wizard.FIRST_STEP_LABEL}.*never appeared"):
+        play(stage_named("installing"), "Installing Do not turn the computer off. Starting.")
+
+
+def test_every_text_the_driver_waits_for_is_in_the_interface() -> None:
+    """A changed wording is found here and not by a run that waits an hour for the old one."""
+    source = Path(__file__).resolve().parents[2] / "frontend" / "src"
+    files = [path for path in source.rglob("*.ts*") if ".test." not in path.name]
+    interface = normalise(" ".join(path.read_text(encoding="utf-8") for path in files))
+    pages = (
+        wizard_stages("owner", PASSPHRASE) + wizard.installed_stages(PASSPHRASE)[1:] + wizard.start_menu_stages()[1:]
+    )
+    awaited = [page.heading for page in pages]
+    awaited += ["Backend connected", "written the recovery key down", wizard.FIRST_STEP_LABEL]
+    assert len(files) > 20 and len(awaited) > 11
+    assert [text for text in awaited if normalise(text) not in interface] == []
 
 
 def test_the_installation_may_take_as_long_as_the_run_allows() -> None:

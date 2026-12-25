@@ -1,6 +1,6 @@
 # Development Status
 
-Last updated: 2026-12-25 (the full review of Phase 1). Read this first when resuming. The history on `main` is `Initial commit of Private AI OS` (not made by the assistant), `Phase 1: kiosk session handoff and encrypted LUKS2 installer (M1.2-M1.5)`, `Add the install wizard (M1.5b), driven end to end through the real kiosk` and `Fix the bugs found by the full review of Phase 1, each with a test`, besides two notes about commits. `git status -sb` says how much of it is on `origin/main`.
+Last updated: 2026-12-25 (the full review of Phase 1 and the new look). Read this first when resuming. The history on `main` is `Initial commit of Private AI OS` (not made by the assistant), `Phase 1: kiosk session handoff and encrypted LUKS2 installer (M1.2-M1.5)`, `Add the install wizard (M1.5b), driven end to end through the real kiosk`, `Fix the bugs found by the full review of Phase 1, each with a test` and `Give the interface its new look, sea glass`, besides two notes about commits. `git status -sb` says how much of it is on `origin/main`.
 
 ## Where we are
 
@@ -43,19 +43,18 @@ What was found and fixed, by area (the list is in `CHANGELOG.md`, "found by the 
 - **Tests themselves:** the kiosk's integration test had not been able to start since the installer was added to the image; a policy test for the
   shared-folder client could not fail; the installer's real-tools test hid a crash of its helper thread.
 
-What was verified, on this state unless it says otherwise:
-- Offline run on Debian 13 (Python 3.13, Node 20.19, no network, not root): **3,762 passed, 0 failed** (Python 3,390: backend 969, kiosk 374,
-  installer 666, security 501, boot harness 654, self-check script 223, as root 3; interface 372, with typecheck, lint and build). 99% of the lines and
+What was verified, all on the final code:
+- Offline run on Debian 13 (Python 3.13, Node 20.19, no network, not root): **3,816 passed, 0 failed** (Python 3,401: backend 969, kiosk 374,
+  installer 666, security 501, boot harness 656, self-check script 223, pictures 9, as root 3; interface 415, with typecheck, lint and build). 99% of the lines and
   branches of the Python code are run by a test; the rest is mostly interface stubs and program entry points.
-- 108 deliberate breakages (81 in the system and its tools, 27 in the interface), each undoing one fix or one rule, were each noticed by a test.
+- 145 deliberate breakages (87 in the system and its tools, 58 in the interface), each undoing one fix or one rule, were each noticed by a test.
 - Every Python suite also passes on two or three processors shared with ten busy programs. Four tests had failed once on the busy machine because they
   gave up after one second or measured by the clock on the wall; how tests wait now is in `docs/development/DEVELOPMENT.md`.
 - The installer's disk steps with the real tools (42 checks) and the kiosk with the real cage and Chromium (19 checks).
 - The programs that run the disk tools, inside the real sandbox of both installer units under systemd 257 (44 tests in each).
 - Debian's own `systemd-analyze verify`, `nft` and ShellCheck have nothing against any unit, the ruleset or any script (now part of the offline run); a
   fresh `pip install -e ".[dev]"` works as the README says.
-- **The ISO** (627 MB), under QEMU, 11 tests, all passed. It was built before the last two fixes (the first question that came up again, the browser's
-  log lines). The ISO built after them, from the next commit, which also changes how the interface looks, passed the same 11 tests. It starts from
+- **The ISO** (627 MB; every file that comes from here is the same byte for byte), under QEMU, 11 tests, all passed: it starts from
   its own menu through BIOS and through UEFI and shows the installer (`tests/end_to_end/test_start_menu_iso.py`, new: until now every test loaded the
   kernel past the menu); a plain start passes the self-check 16/16; the wizard is driven by key presses from the disk to the restart, and the system it
   installed is unlocked at its own screen and shows the assistant; the unattended installation finishes all 25 steps, its result starts through BIOS
@@ -64,6 +63,24 @@ What was verified, on this state unless it says otherwise:
 
 `npm audit` named four packages of the development tools (none ships in the image); they were updated, and the built interface stayed the same byte for
 byte.
+
+## The new look, "sea glass" (2026-12-25)
+
+After the review the whole interface was redesigned in the style of Apple's Liquid Glass: a few panes and capsules of clear glass in front of a picture of
+folded coloured glass, a glass sphere for the assistant, light and dark. What it says and what the keys do stayed the same, but for one new line: which question it is. How it is made, its rules
+and the measurements are in `docs/development/FRONTEND.md`, "Design and accessibility"; the pictures are computed by `scripts/design/render_glass.py`.
+
+- **It is made for a computer without a graphics card**, and asks about as much of the processor as the look before: 0.8 % of a core at rest (before: 1.7 %), 3.1 %
+  while installing (3.5 %), 15 % while typing (14 %), the next page 0.01 s after "Continue" (0.014 s). Three versions that looked just as good were too slow for a slow computer. The last of
+  them passed every test and still left "Starting" on the screen for two minutes during a real installation; it was found by looking at the pictures the ISO
+  test had taken. That test now has to find the list of steps on the screen.
+- **It can be read:** a test lays every text colour on every spot of the picture as it is seen through the glass, in both themes. The pages were
+  measured at seven screen sizes (77 pages, nothing cut or hidden), and on 800x600 the last look before the installation now fits without scrolling.
+- **The wizard's pages share one frame:** which of the four questions it is, a title that stays where it is from question to question, buttons that are always in sight and in the same place.
+- **Verified:** the numbers above are those of the final state with this look. The ISO with it (built 2026-12-25, its 98 files
+  that come from here are the same byte for byte) passed the 11 tests listed there, in 53 and 58 minutes side by side, and this time its pictures and its
+  log were looked at too: in the emulator, with the encryption running, the installation page is on the screen 19 s after "Erase the disk and install" and
+  the list of steps 21 s later.
 
 ## Closing Phase 1 (2026-11-16)
 

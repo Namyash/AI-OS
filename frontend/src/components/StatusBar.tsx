@@ -63,17 +63,15 @@ interface StatusBarProps {
 export function StatusBar({ backend, browserOnline }: StatusBarProps) {
   const backendLine = describeBackend(backend);
   return (
-    <section className="status-bar" aria-label="System status">
-      <div className="status-bar__inner">
-        <div className="status-line" role="status" data-tone={backendLine.tone}>
-          <StateMark kind={backendLine.mark} />
-          <span>{backendLine.label}</span>{' '}
-          {backendLine.detail !== null && <span className="status-line__detail">{backendLine.detail}</span>}
-        </div>
-        <div className="status-line" role="status" data-tone="quiet">
-          <StateMark kind={browserOnline ? 'solid' : 'ring'} />
-          <span>{browserOnline ? 'Browser reports online' : 'Browser reports offline'}</span>
-        </div>
+    <section className="status-bar glass glass--capsule" aria-label="System status">
+      <div className="status-line" role="status" data-tone={backendLine.tone}>
+        <StateMark kind={backendLine.mark} />
+        <span>{backendLine.label}</span>{' '}
+        {backendLine.detail !== null && <span className="status-line__detail">{backendLine.detail}</span>}
+      </div>
+      <div className="status-line" role="status" data-tone="quiet">
+        <StateMark kind={browserOnline ? 'solid' : 'ring'} />
+        <span>{browserOnline ? 'Browser reports online' : 'Browser reports offline'}</span>
       </div>
     </section>
   );

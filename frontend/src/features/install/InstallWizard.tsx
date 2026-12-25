@@ -66,6 +66,8 @@ export function InstallWizard({ client, state, contact, refresh }: InstallWizard
   };
   const move = (offset: -1 | 1) => go(STEP_ORDER[Math.max(0, STEP_ORDER.indexOf(step) + offset)] ?? 'disk');
 
+  const position = { number: STEP_ORDER.indexOf(step) + 1, of: STEP_ORDER.length };
+
   const begin = async (typedName: string) => {
     if (disk === null) {
       return;
@@ -99,63 +101,72 @@ export function InstallWizard({ client, state, contact, refresh }: InstallWizard
   };
 
   return (
-    <main className="install" aria-label="Installation">
-      <div className="install__column">
-        {state.phase === 'running' && <ProgressStep progress={state.progress} contactLost={contact === 'lost'} />}
-        {state.phase === 'succeeded' && <FinishStep client={client} state={state} refresh={refresh} />}
-        {(state.phase === 'idle' || state.phase === 'failed') && (
-          <>
-            {state.phase === 'failed' && step === 'disk' && <FailedNotice error={state.error} />}
-            {step === 'disk' && <DiskStep client={client} chosen={disk} onChoose={setDisk} onNext={() => move(1)} />}
-            {step === 'account' && (
-              <AccountStep
-                username={username}
-                hostname={hostname}
-                onUsername={setUsername}
-                onHostname={setHostname}
-                onBack={() => move(-1)}
-                onNext={() => move(1)}
-              />
-            )}
-            {step === 'passphrase' && (
-              <PassphraseStep
-                passphrase={passphrase}
-                repeat={repeat}
-                minLength={state.rules.min_passphrase_length}
-                maxLength={state.rules.max_passphrase_length}
-                onPassphrase={setPassphrase}
-                onRepeat={setRepeat}
-                onBack={() => move(-1)}
-                onNext={() => move(1)}
-              />
-            )}
-            {step === 'review' && disk !== null && (
-              <ReviewStep
-                disk={disk}
-                username={username.trim()}
-                hostname={hostname.trim()}
-                submitting={submitting}
-                refusal={refusal}
-                onConfirm={(typedName) => void begin(typedName)}
-                onBack={() => move(-1)}
-                onChooseDisk={startOver}
-              />
-            )}
-          </>
-        )}
-      </div>
+    <main className="sheet glass" aria-label="Installation">
+      {state.phase === 'running' && <ProgressStep progress={state.progress} contactLost={contact === 'lost'} />}
+      {state.phase === 'succeeded' && <FinishStep client={client} state={state} refresh={refresh} />}
+      {(state.phase === 'idle' || state.phase === 'failed') && (
+        <>
+          {step === 'disk' && (
+            <DiskStep
+              client={client}
+              position={position}
+              notice={state.phase === 'failed' && <FailedNotice error={state.error} />}
+              chosen={disk}
+              onChoose={setDisk}
+              onNext={() => move(1)}
+            />
+          )}
+          {step === 'account' && (
+            <AccountStep
+              position={position}
+              username={username}
+              hostname={hostname}
+              onUsername={setUsername}
+              onHostname={setHostname}
+              onBack={() => move(-1)}
+              onNext={() => move(1)}
+            />
+          )}
+          {step === 'passphrase' && (
+            <PassphraseStep
+              position={position}
+              passphrase={passphrase}
+              repeat={repeat}
+              minLength={state.rules.min_passphrase_length}
+              maxLength={state.rules.max_passphrase_length}
+              onPassphrase={setPassphrase}
+              onRepeat={setRepeat}
+              onBack={() => move(-1)}
+              onNext={() => move(1)}
+            />
+          )}
+          {step === 'review' && disk !== null && (
+            <ReviewStep
+              position={position}
+              disk={disk}
+              username={username.trim()}
+              hostname={hostname.trim()}
+              submitting={submitting}
+              refusal={refusal}
+              onConfirm={(typedName) => void begin(typedName)}
+              onBack={() => move(-1)}
+              onChooseDisk={startOver}
+            />
+          )}
+        </>
+      )}
     </main>
   );
 }
 
 function FailedNotice({ error }: { error: string }) {
   return (
-    <div className="install-note install-note--attention install-note--block" role="alert">
+    <div className="note note--attention note--block well" role="alert">
       <StateMark kind="slashed" />
       <div>
-        <p className="install-note__title">The last installation did not finish.</p>
-        {error !== '' && <p className="install-note__detail">{error}</p>}
-        <p className="install-note__detail">
+        <p className="note__title">The last installation did not finish.</p>
+        {error !== '' && <p className="note__detail">{error}</p>}
+        <p className="note__detail">
           The disk may be partly written, so nothing on it can be relied on. You can try again.
         </p>
       </div>

@@ -151,6 +151,35 @@ describe('the disk step', () => {
   });
 });
 
+describe('where one is', () => {
+  const position = () => screen.queryByText(/^Step \d of \d$/)?.textContent;
+
+  it('is said on each of the questions, and on no page after them', async () => {
+    const backend = fakeInstallBackend();
+    render(<Harness backend={backend} />);
+
+    expect(position()).toBe('Step 1 of 4');
+    await chooseDisk();
+    expect(position()).toBe('Step 2 of 4');
+    type('Account name', 'owner');
+    press('Continue');
+    expect(position()).toBe('Step 3 of 4');
+    press('Back');
+    expect(position()).toBe('Step 2 of 4');
+  });
+
+  it.each([
+    ['while it installs', { phase: 'running' }],
+    ['at the recovery key', { phase: 'succeeded', recovery_key: 'pending' }],
+    ['at the restart', { phase: 'succeeded', recovery_key: 'acknowledged' }],
+  ] as const)('has no number %s', (_when, state) => {
+    render(<Harness backend={fakeInstallBackend(state)} />);
+
+    expect(screen.getByRole('heading', { level: 2 })).toBeInTheDocument();
+    expect(position()).toBeUndefined();
+  });
+});
+
 describe('a disk that reports no model', () => {
   const unnamed = { ...TARGET_DISK, model: '' };
 

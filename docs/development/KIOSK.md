@@ -240,7 +240,7 @@ with `gzip -6`, so the **ISO grows by roughly 185 to 255 MiB** depending on the 
 `chromium` 316 MiB, `libllvm19` 124, `chromium-common` 65, `mesa-libgallium` 41, `libgtk-3-common` 30, `libz3-4` 27,
 `adwaita-icon-theme` 13, `libgtk-3-0t64` 10. The LLVM, Mesa, Z3, GTK and icon packages are hard dependencies of cage
 (wlroots' GL stack) and Chromium (GTK), not choices; none ships a service, a socket or a setuid binary (checked). The code
-under `/opt/pai` adds 84 KiB (kiosk) and 320 KiB (frontend).
+under `/opt/pai` adds 84 KiB (kiosk) and 800 KiB (frontend, 479 KiB of it the interface's pictures).
 
 ## Operating notes
 

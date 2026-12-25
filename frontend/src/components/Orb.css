@@ -1,0 +1,16 @@
+.orb {
+  display: block;
+  flex: none;
+  background: var(--orb) center / contain no-repeat;
+}
+
+.orb--mark {
+  width: 1.625rem;
+  height: 1.625rem;
+}
+
+.orb--full {
+  width: clamp(6rem, 24vh, 11rem);
+  height: clamp(6rem, 24vh, 11rem);
+  filter: drop-shadow(0 1rem 1.25rem var(--shadow));
+}

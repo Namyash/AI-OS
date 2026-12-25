@@ -1,13 +1,17 @@
-import { useCallback, useEffect, useId, useState } from 'react';
+import { type ReactNode, useCallback, useEffect, useId, useState } from 'react';
+import { Icon } from '../../components/Icon';
 import { StateMark } from '../../components/StateMark';
 import type { ApiClient } from '../../services/api-client';
 import { ApiError } from '../../services/api-error';
 import { type Disk, fetchDisks } from '../../services/install';
-import { StepHeading } from './StepHeading';
+import { StepLayout, type StepPosition } from './StepLayout';
 import { diskTitle, formatSize, refusalText } from './wording';
 
 interface DiskStepProps {
   client: ApiClient;
+  position: StepPosition;
+  /** Why an earlier installation did not finish, when there was one. */
+  notice?: ReactNode;
   chosen: Disk | null;
   onChoose: (disk: Disk) => void;
   onNext: () => void;
@@ -30,9 +34,8 @@ function findChosen(listing: Listing, chosen: Disk | null): Disk | undefined {
 }
 
 /** Step 1: which disk. Only the disks the installer itself would accept can be chosen; the others say why not. */
-export function DiskStep({ client, chosen, onChoose, onNext }: DiskStepProps) {
+export function DiskStep({ client, position, notice, chosen, onChoose, onNext }: DiskStepProps) {
   const [listing, setListing] = useState<Listing>({ status: 'loading' });
-  const headingId = useId();
   const current = findChosen(listing, chosen);
 
   const load = useCallback(
@@ -59,48 +62,53 @@ export function DiskStep({ client, chosen, onChoose, onNext }: DiskStepProps) {
   }, [load]);
 
   return (
-    <section aria-labelledby={headingId} className="install-step">
-      <StepHeading id={headingId}>Choose the disk to install on</StepHeading>
-      <p className="install-step__intro">
+    <StepLayout
+      title="Choose the disk to install on"
+      icon="disk"
+      position={position}
+      notice={notice}
+      actions={
+        <>
+          <button type="button" className="button button--primary" onClick={onNext} disabled={current === undefined}>
+            Continue
+          </button>
+          <button type="button" className="button" onClick={() => void load()}>
+            Look again
+          </button>
+        </>
+      }
+    >
+      <p className="step__intro">
         Everything on the disk you choose will be erased. The disk the system started from cannot be chosen.
       </p>
 
       {listing.status === 'loading' && (
-        <p className="install-note" role="status">
+        <p className="note" role="status">
           <StateMark kind="dashed" />
           Looking for disks.
         </p>
       )}
       {listing.status === 'failed' && (
-        <p className="install-note install-note--attention" role="alert">
+        <p className="note note--attention" role="alert">
           <StateMark kind="slashed" />
           The disks could not be listed.
         </p>
       )}
       {listing.status === 'ready' && listing.disks.length === 0 && (
-        <p className="install-note" role="status">
+        <p className="note" role="status">
           <StateMark kind="ring" />
           No disk was found.
         </p>
       )}
       {listing.status === 'ready' && listing.disks.length > 0 && (
-        <fieldset className="disk-list">
+        <fieldset className="disk-list well">
           <legend className="visually-hidden">Disks</legend>
           {listing.disks.map((disk) => (
             <DiskChoice key={disk.name} disk={disk} selected={disk === current} onChoose={onChoose} />
           ))}
         </fieldset>
       )}
-
-      <div className="install-actions">
-        <button type="button" className="install-button" onClick={onNext} disabled={current === undefined}>
-          Continue
-        </button>
-        <button type="button" className="install-button install-button--quiet" onClick={() => void load()}>
-          Look again
-        </button>
-      </div>
-    </section>
+    </StepLayout>
   );
 }
 
@@ -112,6 +120,7 @@ function DiskChoice({ disk, selected, onChoose }: { disk: Disk; selected: boolea
     <div className="disk-choice" data-eligible={disk.eligible}>
       <input
         id={inputId}
+        className="choice"
         type="radio"
         name="disk"
         checked={selected}
@@ -126,6 +135,7 @@ function DiskChoice({ disk, selected, onChoose }: { disk: Disk; selected: boolea
           {disk.removable ? ', removable' : ''}
         </span>
       </label>
+      <Icon name={disk.removable ? 'stick' : 'disk'} />
       {refusal !== null && (
         <p id={noteId} className="disk-choice__refusal">
           <StateMark kind="barred" />

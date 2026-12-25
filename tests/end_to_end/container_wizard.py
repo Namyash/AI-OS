@@ -241,9 +241,9 @@ def read_screen(monitor: HmpMonitor, *, run: Callable[[Sequence[str]], str] | No
     """(the text on the guest's screen, the screen as a PPM).
 
     The text is read four ways and the readings are joined, because no one mode reads every page: automatic layout
-    and sparse text read a large heading inside the focus frame (a forced single block does not), an enlarged copy read
-    as one block gets the small print right, and the enlarged copy with its colours inverted reads the light-on-dark
-    text of the unlock prompt (the guest's text console).
+    and sparse text read a large heading (a forced single block did not when it had a focus frame), an enlarged copy
+    read as one block gets the small print right, and the enlarged copy with its colours inverted reads the
+    light-on-dark text of the unlock prompt (the guest's text console).
     """
     monitor.screendump(SCREEN_FILE)
     data = SCREEN_FILE.read_bytes()
@@ -319,6 +319,8 @@ class Driver:
 
 # The first page of a machine that was just started: its whole boot, then the kiosk's start with all its limits.
 FIRST_PAGE_TIMEOUT_S = 2400.0
+FIRST_STEP_LABEL = "Checking the chosen disk"  # what the progress page calls the installer's first step
+STEPS_VISIBLE_TIMEOUT_S = 180.0  # the encryption, which keeps every processor busy, takes about as long in the emulator
 
 
 @dataclass(frozen=True)
@@ -372,8 +374,9 @@ def wizard_stages(
         driver.keys("ret")  # "Erase the disk and install"
 
     def watch_it_run(driver: Driver) -> None:
-        driver.sleep(60)  # a while into the installation, for a second picture of the progress
-        _, image = driver.screen()
+        # The list of steps must be on the screen while the installer works, not only in the page: once the page knew it
+        # and the screen still showed the first moment, because drawing it had to wait for the busy processor.
+        image = driver.wait_for(FIRST_STEP_LABEL, STEPS_VISIBLE_TIMEOUT_S, stage="installing")
         driver.save("05b-installing-later", image)
 
     def keep_the_key(driver: Driver) -> None:

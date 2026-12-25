@@ -12,30 +12,36 @@ body,
 
 body {
   margin: 0;
-  background: var(--ground);
+  background: var(--ground) var(--wallpaper) center / var(--wallpaper-width) auto fixed;
   color: var(--ink);
   font-family: var(--font-sans);
   font-size: var(--text-body);
-  line-height: 1.6;
+  line-height: 1.5;
   text-size-adjust: 100%;
 }
 
 /* Visible keyboard focus on everything that can take it, including scrollable regions. */
 :focus-visible {
-  outline: 2px solid var(--focus);
+  outline: 3px solid var(--focus);
   outline-offset: 2px;
 }
 
+/* A page's heading takes the focus so that a screen reader reads it. Nothing can be done with it, so it shows no ring. */
+h2:focus {
+  outline: none;
+}
+
 ::selection {
-  background: var(--ink);
-  color: var(--ground);
+  background: var(--accent);
+  color: var(--on-accent);
 }
 
 /*
- * Motion: nothing is animated, on purpose. The system runs in virtual machines without a graphics card, where the
- * processor draws every frame: one small turning mark took a third of a core from the installation it was reporting on.
- * The only thing that moves is the mark of the current installation step, one step with each answer of the installer
- * (components/StateMark.tsx), and not under prefers-reduced-motion. There are no transitions and no smooth scrolling.
+ * Motion: nothing moves by itself for longer than a moment, on purpose. The system runs in virtual machines without a
+ * graphics card, where the processor draws every frame: one small turning mark took a third of a core from the
+ * installation it was reporting on. What moves answers the person: a pressed button gives way. A new page is simply there;
+ * one that faded in stayed pale for more than a second on a slow computer. The mark of the current installation step moves on
+ * with each answer of the installer (components/StateMark.tsx). Under prefers-reduced-motion nothing moves at all.
  */
 
 /*

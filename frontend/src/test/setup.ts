@@ -6,4 +6,11 @@ import { afterEach } from 'vitest';
 // limit is one second. When a busy machine pauses the tests once for longer than that, it is over before the page gets a turn.
 configure({ asyncUtilTimeout: 10_000 });
 
+// jsdom lays nothing out and has no such observer. A test about sizes plays its own (components/ScrollArea.test.tsx).
+globalThis.ResizeObserver = class {
+  observe() {}
+  unobserve() {}
+  disconnect() {}
+};
+
 afterEach(cleanup);

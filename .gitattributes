@@ -2,5 +2,6 @@
 # frontend linter (Biome) rejects CRLF, so a default Windows checkout must not convert line endings.
 * text=auto eol=lf
 *.png binary
+*.jpg binary
 *.woff2 binary
 *.iso binary

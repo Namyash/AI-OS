@@ -9,17 +9,17 @@ import { StateMark } from '../../components/StateMark';
 export function Composer({ disabledReason }: { disabledReason: string }) {
   const reasonId = useId();
   return (
-    <div className="composer">
+    <div className="composer glass">
       <div className="composer__field">
         <textarea
           className="composer__input"
           aria-label="Message"
           aria-describedby={reasonId}
           placeholder="Message the assistant"
-          rows={2}
+          rows={1}
           disabled
         />
-        <button className="composer__send" type="button" disabled>
+        <button className="button composer__send" type="button" disabled>
           Send
         </button>
       </div>

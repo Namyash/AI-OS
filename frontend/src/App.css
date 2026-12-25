@@ -1,6 +1,51 @@
-/* Three rows filling the screen: header, conversation (takes the rest), status bar. */
+/* The wallpaper, with three things floating in front of it: the header, the stage (takes what is left) and the status. */
 .app-shell {
   display: grid;
   grid-template-rows: auto minmax(0, 1fr) auto;
+  gap: var(--shell-gap);
+  justify-items: center;
   height: 100%;
+  padding: var(--shell-gap) var(--gutter);
+}
+
+/* A page: a pane as high as its content, and never higher than the room between the header and the status. */
+.sheet {
+  --glass-radius: var(--radius-sheet);
+
+  display: flex;
+  flex-direction: column;
+  align-self: center;
+  width: min(100%, var(--sheet-width));
+  min-height: 0;
+  max-height: 100%;
+}
+
+/*
+ * What a pane holds, when it can be more than fits (components/ScrollArea.tsx): the content scrolls and the glass around it
+ * stays where it is. It begins where the rim ends.
+ */
+.sheet__scroll {
+  --fade: calc(var(--sheet-padding) - var(--rim));
+  --fade-below: var(--space-5);
+
+  position: relative; /* see base.css: text for screen readers only must not stretch the page */
+  flex: 1 1 auto; /* takes the room there is, so that the buttons below it stand at the pane's lower edge */
+  min-height: 0;
+  margin: var(--rim) 0.75rem 0;
+  padding: var(--fade) calc(var(--sheet-padding) - 0.75rem) var(--fade-below);
+  overflow-y: auto;
+  scrollbar-color: var(--control-edge) transparent;
+  scrollbar-width: thin;
+}
+
+/* Content that goes on above or below fades out instead of being cut. */
+.sheet__scroll[data-overflows] {
+  mask-image: linear-gradient(transparent, #000 var(--fade) calc(100% - var(--fade-below)), transparent);
+}
+
+/* Without buttons below it, it ends as it begins. */
+.sheet__scroll:last-child {
+  --fade-below: var(--fade);
+
+  margin-bottom: var(--rim);
 }

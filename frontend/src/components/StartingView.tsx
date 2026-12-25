@@ -1,3 +1,4 @@
+import { Orb } from './Orb';
 import './StartingView.css';
 
 /**
@@ -7,7 +8,8 @@ import './StartingView.css';
  */
 export function StartingView() {
   return (
-    <main className="starting" aria-label="Starting">
+    <main className="sheet glass starting" aria-label="Starting">
+      <Orb size="full" />
       <p role="status">Starting. On a slow computer this takes a moment.</p>
     </main>
   );

@@ -1,10 +1,11 @@
-import { type FormEvent, useId, useState } from 'react';
+import { useId, useState } from 'react';
 import { StateMark } from '../../components/StateMark';
 import type { Disk } from '../../services/install';
-import { StepHeading } from './StepHeading';
+import { StepLayout, type StepPosition } from './StepLayout';
 import { diskTitle, formatSize, type Refusal } from './wording';
 
 interface ReviewStepProps {
+  position: StepPosition;
   disk: Disk;
   username: string;
   hostname: string;
@@ -20,6 +21,7 @@ interface ReviewStepProps {
  * and the installer checks it again (a name typed for another disk is refused there too).
  */
 export function ReviewStep({
+  position,
   disk,
   username,
   hostname,
@@ -29,76 +31,83 @@ export function ReviewStep({
   onBack,
   onChooseDisk,
 }: ReviewStepProps) {
-  const headingId = useId();
   const confirmId = useId();
   const [typed, setTyped] = useState('');
 
-  const submit = (event: FormEvent) => {
-    event.preventDefault();
+  const submit = () => {
     if (typed === disk.name && !submitting) {
       onConfirm(typed);
     }
   };
 
   return (
-    <section aria-labelledby={headingId} className="install-step">
-      <StepHeading id={headingId}>Check, then install</StepHeading>
-      <dl className="install-summary">
-        <dt>Disk</dt>
-        <dd>
-          {diskTitle(disk.model)}, {disk.name}, {formatSize(disk.size_bytes)}
-        </dd>
-        <dt>Account</dt>
-        <dd>{username}</dd>
-        <dt>Computer name</dt>
-        <dd>{hostname}</dd>
-        <dt>Protection</dt>
-        <dd>The disk will be encrypted and locked with your passphrase.</dd>
+    <StepLayout
+      title="Check, then install"
+      icon="check"
+      position={position}
+      onSubmit={submit}
+      actions={
+        <>
+          <button type="submit" className="button button--danger" disabled={typed !== disk.name || submitting}>
+            {submitting ? 'Starting' : 'Erase the disk and install'}
+          </button>
+          <button type="button" className="button" onClick={onBack} disabled={submitting}>
+            Back
+          </button>
+          {refusal?.chooseDiskAgain === true && (
+            <button type="button" className="button" onClick={onChooseDisk}>
+              Choose the disk again
+            </button>
+          )}
+        </>
+      }
+    >
+      <dl className="summary well">
+        <div>
+          <dt>Disk</dt>
+          <dd>
+            {diskTitle(disk.model)}, {disk.name}, {formatSize(disk.size_bytes)}
+          </dd>
+        </div>
+        <div>
+          <dt>Account</dt>
+          <dd>{username}</dd>
+        </div>
+        <div>
+          <dt>Computer name</dt>
+          <dd>{hostname}</dd>
+        </div>
+        <div>
+          <dt>Protection</dt>
+          <dd>The disk will be encrypted and locked with your passphrase.</dd>
+        </div>
       </dl>
-      <p className="install-warning">
+      <p className="note note--danger">
         <StateMark kind="barred" />
         Everything on {disk.name} will be erased. This cannot be undone.
       </p>
 
       {refusal !== null && (
-        <div className="install-note install-note--attention" role="alert">
+        <div className="note note--attention" role="alert">
           <StateMark kind="slashed" />
           <span>{refusal.text}</span>
         </div>
       )}
 
-      <form onSubmit={submit} className="install-form">
-        <div className="install-field">
-          <label htmlFor={confirmId}>
-            Type <strong>{disk.name}</strong> to confirm
-          </label>
-          <input
-            id={confirmId}
-            value={typed}
-            onChange={(event) => setTyped(event.target.value)}
-            autoComplete="off"
-            autoCapitalize="none"
-            spellCheck={false}
-          />
-        </div>
-        <div className="install-actions">
-          <button
-            type="submit"
-            className="install-button install-button--danger"
-            disabled={typed !== disk.name || submitting}
-          >
-            {submitting ? 'Starting' : 'Erase the disk and install'}
-          </button>
-          <button type="button" className="install-button install-button--quiet" onClick={onBack} disabled={submitting}>
-            Back
-          </button>
-          {refusal?.chooseDiskAgain === true && (
-            <button type="button" className="install-button install-button--quiet" onClick={onChooseDisk}>
-              Choose the disk again
-            </button>
-          )}
-        </div>
-      </form>
-    </section>
+      <div className="field">
+        <label className="field__label" htmlFor={confirmId}>
+          Type <strong>{disk.name}</strong> to confirm
+        </label>
+        <input
+          id={confirmId}
+          className="field__input"
+          value={typed}
+          onChange={(event) => setTyped(event.target.value)}
+          autoComplete="off"
+          autoCapitalize="none"
+          spellCheck={false}
+        />
+      </div>
+    </StepLayout>
   );
 }

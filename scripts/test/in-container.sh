@@ -7,7 +7,7 @@ set -euo pipefail
 
 WORK=/work
 RESULTS=/tmp/results
-SUITES=(as-root backend kiosk installer security boot-harness self-check frontend)
+SUITES=(as-root backend kiosk installer security boot-harness self-check design frontend)
 
 # run_suite <name> <command>...: runs the command with its output in <name>.log and notes how it ended and how long it took.
 run_suite() {
@@ -60,6 +60,7 @@ pytest_suite installer installer/tests &
 pytest_suite security tests/security tests/test_bash_support.py &
 pytest_suite boot-harness tests/end_to_end --ignore=tests/end_to_end/test_selfcheck_script.py &
 pytest_suite self-check tests/end_to_end/test_selfcheck_script.py &
+pytest_suite design tests/design &
 run_suite frontend frontend_checks &
 wait
 

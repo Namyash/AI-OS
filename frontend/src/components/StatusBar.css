@@ -1,15 +1,10 @@
 .status-bar {
-  border-top: 1px solid var(--rule);
-  font-size: var(--text-small);
-}
-
-.status-bar__inner {
   display: flex;
   flex-wrap: wrap;
-  gap: var(--space-1) var(--space-6);
-  width: min(100%, var(--column-width));
-  margin-inline: auto;
-  padding: var(--space-3) var(--gutter);
+  gap: 0 var(--space-6);
+  max-width: 100%;
+  padding: var(--rim) 1.375rem;
+  font-size: var(--text-small);
 }
 
 .status-line {
@@ -30,4 +25,9 @@
 
 .status-line[data-tone="danger"] .state-mark {
   color: var(--danger);
+}
+
+/* A long explanation turns the capsule into a pane, or its text would run into the round ends. */
+.status-bar:has([data-tone="danger"]) {
+  --glass-radius: var(--radius-well);
 }

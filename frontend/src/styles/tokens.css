@@ -1,63 +1,120 @@
 /*
- * Design tokens. Colour follows the operating system's light/dark preference; there is no manual switch.
+ * Design tokens: sea glass. Colour follows the operating system's light/dark preference; there is no manual switch.
  *
- * Principle: quiet when healthy. Everything is ink on a pale mineral ground; colour appears only for
- * conditions that need attention, and every such condition also differs in shape and wording.
+ * One idea: the interface is a few panes of clear glass in front of a quiet picture. The panes carry the text, so their
+ * tint decides whether it can be read: tests/glass-contrast.test.ts lays every text colour on every spot of the picture
+ * as it is seen through each kind of glass (>= 4.5:1; the outlines of fields and choices, marks and the focus ring
+ * >= 3:1; in both themes). Change a colour, a tint or a picture here and that test tells you whether it still holds.
  *
- * Contrast is enforced by tests/tokens-contrast.test.ts: text pairs >= 4.5:1, control outlines and status marks >= 3:1,
- * in both themes. Change a colour here and that test tells you whether it still holds.
+ * The pictures are computed by scripts/design/render_glass.py. "Soft" is what is seen through the glass: the same picture,
+ * blurred in advance, because blurring it on the screen costs too much without a graphics card (glass.css).
  */
 :root {
   color-scheme: light dark;
 
-  /* Colour, light */
-  --ground: #e6ece7;
-  --surface: #f6f9f6;
-  --ink: #14302b;
-  --ink-muted: #46605a;
-  --rule: #c2cec7; /* decorative separators only: never the sole carrier of meaning */
-  --control-border: #6b857c;
-  --focus: var(--ink);
-  --attention: #7a4d00;
-  --danger: #a12b22;
+  /* Pictures */
+  --wallpaper: url("../assets/wallpaper-light.jpg");
+  --wallpaper-soft: url("../assets/wallpaper-light-soft.png");
+  --orb: url("../assets/orb-light.png");
+  --wallpaper-width: max(100vw, 160vh); /* fills the screen at the pictures' own 16:10 */
+  --ground: #a9d3d0; /* until the picture is there, and where there is none */
+
+  /* Text and marks on glass */
+  --ink: #0a2629;
+  --ink-muted: #27454a;
+  --accent: #0a6071;
+  --accent-bright: #0d7a8c;
+  --on-accent: #ffffff;
+  --attention: #6b4300;
+  --danger: #a11c16;
+  --danger-bright: #c0322a;
+  --on-danger: #ffffff;
+  --focus: #0a6071;
+
+  /* Glass: how much of the pane's own colour lies over the picture, at its upper left and at its lower right */
+  --tint-from: rgb(255 255 255 / 68%);
+  --tint-to: rgb(255 255 255 / 56%);
+  --well: rgb(255 255 255 / 46%); /* an inset area on a pane: lists, fields, quiet buttons */
+  --well-edge: rgb(10 38 41 / 16%); /* an outline, never a fill: under strong contrast it takes the text's colour */
+  --track: rgb(10 38 41 / 14%); /* the part of a bar that is still empty */
+  --control-edge: #4c6f74;
+  --glint: rgb(255 255 255 / 95%);
+  --glint-faint: rgb(255 255 255 / 30%);
+  --shadow: rgb(6 48 56 / 28%);
+  --solid: #eef6f5; /* the pane when transparency is unwanted */
 
   /* Type */
   --font-sans: "Atkinson Hyperlegible Next Variable", system-ui, "Segoe UI", "Noto Sans", "DejaVu Sans", sans-serif;
   --text-body: 1.0625rem;
   --text-small: 0.9375rem;
+  --text-title: clamp(1.625rem, 1.1rem + 1.6vw, 2.125rem);
   --text-display: clamp(1.875rem, 1.25rem + 2vw, 2.75rem);
 
-  /* Space and shape */
+  /* Space and shape. Nested corners share a centre: outer radius = inner radius + the space between them. */
   --space-1: 0.25rem;
   --space-2: 0.5rem;
   --space-3: 0.75rem;
   --space-4: 1rem;
+  --space-5: 1.25rem;
   --space-6: 1.5rem;
-  --gutter: clamp(1rem, 4vw, 2rem);
-  --column-width: 46rem;
-  --radius-field: 0.625rem;
-  --radius-control: 0.5rem;
+  --gutter: clamp(1rem, 3vw, 2rem);
+  --shell-gap: 1.25rem;
+  --sheet-width: 47rem;
+  --sheet-padding: 2.25rem;
+  --rim: 1.5rem; /* the edge of a pane, where one sees the bare picture: no text there (glass.css) */
+  --radius-sheet: 2.25rem;
+  --radius-well: 1.25rem;
+  --radius-field: 0.875rem;
 }
 
-/* Short screens (800x600 and below): tighter vertical rhythm, so the empty state and composer fit without scrolling. */
+/* Short screens (800x600 and below): tighter vertical rhythm, so that a page fits without scrolling where it can. */
 @media (max-height: 44rem) {
   :root {
     --space-3: 0.5rem;
     --space-4: 0.75rem;
+    --space-5: 0.875rem;
     --space-6: 1rem;
+    --shell-gap: 0.75rem;
+    --sheet-padding: 1.5rem;
+    --rim: 1rem;
+    --radius-sheet: 1.75rem;
+    --text-title: 1.5rem;
     --text-display: clamp(1.75rem, 1rem + 2vw, 2.25rem);
   }
 }
 
 @media (prefers-color-scheme: dark) {
   :root {
-    --ground: #0f1b18;
-    --surface: #16251f;
-    --ink: #e4eee9;
-    --ink-muted: #9fb5ac;
-    --rule: #2b3f38;
-    --control-border: #5f7c71;
-    --attention: #e8b85c;
-    --danger: #f28b82;
+    --wallpaper: url("../assets/wallpaper-dark.jpg");
+    --wallpaper-soft: url("../assets/wallpaper-dark-soft.png");
+    --orb: url("../assets/orb-dark.png");
+    --ground: #0b2b31;
+    --ink: #f0faf8;
+    --ink-muted: #c3dad6;
+    --accent: #7adfd6;
+    --accent-bright: #a6efe7;
+    --on-accent: #04252a;
+    --attention: #ffcf7a;
+    --danger: #ffb0a6;
+    --danger-bright: #ffc4bc;
+    --on-danger: #3b0703;
+    --focus: #a6efe7;
+    --tint-from: rgb(5 24 29 / 72%);
+    --tint-to: rgb(5 24 29 / 66%);
+    --well: rgb(255 255 255 / 7%);
+    --well-edge: rgb(255 255 255 / 15%);
+    --track: rgb(255 255 255 / 14%);
+    --control-edge: #8fb1ad;
+    --glint: rgb(214 255 248 / 62%);
+    --glint-faint: rgb(214 255 248 / 12%);
+    --shadow: rgb(0 0 0 / 58%);
+    --solid: #0f2b30;
+  }
+}
+
+@media (prefers-contrast: more) {
+  :root {
+    --well-edge: currentcolor;
+    --track: transparent;
   }
 }

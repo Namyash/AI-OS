@@ -1,4 +1,5 @@
 import './AppHeader.css';
+import { Orb } from './Orb';
 import { StateMark } from './StateMark';
 
 interface AppHeaderProps {
@@ -8,20 +9,17 @@ interface AppHeaderProps {
   modelReason: string;
 }
 
-/** Product name on the left, truthful model state on the right. Nothing here is interactive. */
+/** The product's name, then the truthful state of the model. Nothing here is interactive. */
 export function AppHeader({ modelLabel, modelReason }: AppHeaderProps) {
   return (
-    <header className="app-header">
-      <div className="app-header__inner">
-        <h1 className="app-header__title">Private AI OS</h1>
-        <div className="model-indicator">
-          <p className="model-indicator__state">
-            <StateMark kind="ring" />
-            {modelLabel}
-          </p>
-          <p className="model-indicator__reason">{modelReason}</p>
-        </div>
-      </div>
+    <header className="app-header glass glass--capsule">
+      <Orb size="mark" />
+      <h1 className="app-header__title">Private AI OS</h1>
+      <p className="app-header__state">
+        <StateMark kind="ring" />
+        {modelLabel}
+      </p>
+      <p className="app-header__reason">{modelReason}</p>
     </header>
   );
 }

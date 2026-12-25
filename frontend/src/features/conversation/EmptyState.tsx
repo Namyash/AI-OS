@@ -1,4 +1,5 @@
 import { useId } from 'react';
+import { Orb } from '../../components/Orb';
 
 /**
  * Shown while there are no messages. It says only what is true of this build: there is no model, so there is
@@ -9,6 +10,7 @@ export function EmptyState() {
   const headingId = useId();
   return (
     <section className="empty-state" aria-labelledby={headingId}>
+      <Orb size="full" />
       <h2 id={headingId} className="empty-state__heading">
         The assistant is not available yet.
       </h2>

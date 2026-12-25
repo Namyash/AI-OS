@@ -1,7 +1,7 @@
-import { useId, useState } from 'react';
+import { useState } from 'react';
 import { StateMark, type StateMarkKind } from '../../components/StateMark';
 import type { InstallProgress, StepState } from '../../services/install';
-import { StepHeading } from './StepHeading';
+import { StepLayout } from './StepLayout';
 import { stepLabel } from './wording';
 
 const MARKS: Readonly<Record<StepState, StateMarkKind>> = {
@@ -43,50 +43,50 @@ function useAnswerCount(progress: readonly InstallProgress[]): number {
 
 /** While the installation runs: where it is, from what the installer reports and nothing else. */
 export function ProgressStep({ progress, contactLost }: ProgressStepProps) {
-  const headingId = useId();
   const turn = useAnswerCount(progress);
   const { done, total } = countSteps(progress);
   const current = progress.find((step) => step.state === 'running');
 
   return (
-    <section aria-labelledby={headingId} className="install-step">
-      <StepHeading id={headingId}>Installing</StepHeading>
-      <p className="install-step__intro">Do not turn the computer off. This takes a while.</p>
+    <StepLayout title="Installing" icon="install">
+      <p className="step__intro">Do not turn the computer off. This takes a while.</p>
 
       {total > 0 ? (
-        <>
-          <progress className="install-progress" max={total} value={done} aria-label="Installation progress" />
-          <p className="install-progress__caption" role="status">
+        <div className="progress">
+          <progress className="progress__bar" max={total} value={done} aria-label="Installation progress" />
+          <p className="progress__caption" role="status">
             {current === undefined
               ? `${done} of ${total} steps done.`
               : `${stepLabel(current.name)} (step ${done + 1} of ${total})`}
           </p>
-        </>
+        </div>
       ) : (
-        <p className="install-note" role="status">
+        <p className="note" role="status">
           <StateMark kind="dashed" />
           Starting.
         </p>
       )}
 
       {contactLost && (
-        <p className="install-note install-note--attention" role="alert">
+        <p className="note note--attention" role="alert">
           <StateMark kind="slashed" />
           The installer service is not answering. The installation keeps going; this page keeps asking.
         </p>
       )}
 
-      <ol className="install-steps">
-        {progress.map((step) => (
-          <li key={step.name} data-state={step.state}>
-            <StateMark kind={MARKS[step.state]} turn={turn} />
-            <span>
-              {stepLabel(step.name)}
-              <span className="visually-hidden">: {STATE_WORDS[step.state]}</span>
-            </span>
-          </li>
-        ))}
-      </ol>
-    </section>
+      {progress.length > 0 && (
+        <ol className="progress__steps well">
+          {progress.map((step) => (
+            <li key={step.name} data-state={step.state}>
+              <StateMark kind={MARKS[step.state]} turn={turn} />
+              <span>
+                {stepLabel(step.name)}
+                <span className="visually-hidden">: {STATE_WORDS[step.state]}</span>
+              </span>
+            </li>
+          ))}
+        </ol>
+      )}
+    </StepLayout>
   );
 }

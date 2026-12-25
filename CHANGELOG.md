@@ -29,7 +29,10 @@
 - Offline checks of the image's files by Debian's own `nft`, `systemd-analyze` and ShellCheck, which were run by hand before.
 - Tests for every table and rule of the database schema, the installer's view of the real machine, stopping an installation with real signals, and the kiosk's supervision on simulated clocks.
 
+- `scripts/design/render_glass.py` computes the pictures of the interface; `tests/design` keeps them and the script in step.
+
 ### Changed
+- **The interface has a new look, "sea glass"**: panes and capsules of clear glass with a lit rim in front of a picture of folded coloured glass, a glass sphere for the assistant, a light and a dark version. The wizard's pages share one frame and one size: which of the four questions it is, buttons that stay in sight and in place, a list of steps that fits without scrolling. It is made for computers without a graphics card and asks about as much of the processor as the look before (at rest 0.8 % of a core, before 1.7 %; during an installation 3.1 %, before 3.5 %; while typing 15 %, before 14 %). A test lays every text colour on every spot of the picture.
 - The frontend no longer handles any token (cookie-based, same-origin); the dev proxy can inject a token from a developer-supplied file.
 - Dev install is one command: the `dev` extra now includes the `api` extra.
 - The frontend needs Node 20.19, 22.12 or 24, or a later release of these lines (before: 20.18.1 or later): its updated development tools do, and `npm ci` refuses any other.

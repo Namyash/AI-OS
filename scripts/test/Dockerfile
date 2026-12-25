@@ -4,12 +4,13 @@
 ARG DEBIAN_TAG=trixie-slim
 FROM debian:${DEBIAN_TAG}
 
-# python3-*: what the backend imports, and the test tools. nodejs, npm: the frontend. nftables, shellcheck, systemd: they
-# judge the files of the image (tests/security/test_real_tools.py). apt and dpkg, which Debian always has, are used too.
+# python3-*: what the backend imports, the test tools, and numpy and Pillow for the script that computes the interface's
+# pictures. nodejs, npm: the frontend. nftables, shellcheck, systemd: they judge the files of the image
+# (tests/security/test_real_tools.py). apt and dpkg, which Debian always has, are used too.
 RUN apt-get update \
     && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
         python3 python3-fastapi python3-httpx python3-pydantic python3-pytest python3-pytest-cov python3-uvicorn \
-        python3-yaml nodejs npm \
+        python3-yaml python3-numpy python3-pil nodejs npm \
         nftables shellcheck systemd \
     && rm -rf /var/lib/apt/lists/* \
     && useradd --create-home tester

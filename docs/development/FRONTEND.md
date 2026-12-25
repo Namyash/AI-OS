@@ -1,8 +1,8 @@
 # Frontend
 
 Status: Phase 1. The interface is on the image and is used there by the end-to-end tests, in the real kiosk with real key
-presses. The page holds no credential: the kiosk launcher signs the window in with a session cookie, as specified in
-[KIOSK_SESSION_DESIGN](../architecture/KIOSK_SESSION_DESIGN.md). What works end to end is in
+presses (see [Verification record](#verification-record)). The page holds no credential: the kiosk launcher signs the window in
+with a session cookie, as specified in [KIOSK_SESSION_DESIGN](../architecture/KIOSK_SESSION_DESIGN.md). What works end to end is in
 [DEVELOPMENT_STATUS.md](../../DEVELOPMENT_STATUS.md).
 
 ## What it is
@@ -122,14 +122,15 @@ frontend/
       health.ts            the /health type and its runtime type guard
       guards.ts            isRecord, shared by the guards
     hooks/                 useBackendHealth (polling with backoff), useBrowserOnline, useInstaller (is this an installable live session, and how far is it)
-    components/            AppHeader, StatusBar, StartingView, StateMark
+    components/            AppHeader, StatusBar, StartingView, ScrollArea, StateMark, Icon, Orb
     features/
       conversation/        EmptyState, Composer (disabled), ConversationView
       model/               what the UI says about the model ("No model loaded")
       install/             the install wizard: disk, account, passphrase, review, progress, recovery key, restart
-    styles/                tokens.css (design tokens), base.css
+    assets/                the pictures, computed by scripts/design/render_glass.py
+    styles/                tokens.css (design tokens), base.css, glass.css (the panes), controls.css (buttons, fields, choices)
     test/                  Vitest setup and shared fakes
-  tests/                   checks that read files or run the tooling: privacy contract, layering, proxy and token file, production bundle, package contract, colour contrast
+  tests/                   checks that read files or run the tooling: privacy contract, layering, proxy and token file, production bundle, package contract, contrast on glass, layout rules
     support/               helpers that read and scan the source
 ```
 
@@ -244,6 +245,9 @@ shown while the backend does not answer), so a page reloaded half way lands wher
 | `failed` | What went wrong (the installer's line), that the disk may be partly written, and the steps again from the top (the passphrase has to be typed again). |
 | `succeeded` | The recovery key on request, then (after the user says they have kept it) the restart. |
 
+Every page has the same frame (`StepLayout.tsx`) and the same size, from the first question to the restart: which of the four questions it is, its title,
+its content, and its buttons on a line that stays in sight while the content scrolls. So the title stays where it is from question to question, and the buttons on every page.
+
 Two things the wizard does not take for granted. **The answer to the start can get lost** although the installation began: the next look at the installer
 settles it, and a run that has already failed is reported like any other failure. When the answer does come, the page still stays on the last question, with
 nothing to press, until the installer says where it is: the first question must not come up in between. **The disk list can change**: a choice counts only while the list
@@ -272,25 +276,59 @@ outbound traffic is blocked by default, so "online" does not mean the internet i
 
 ## Design and accessibility
 
-- **Identity.** Quiet when healthy: ink on a pale mineral ground, with colour only for conditions that need attention. One
-  typeface, chosen for legibility, set large and light for the empty-state heading. The header, conversation and status bar
-  share one left edge.
+- **Identity: sea glass.** A few panes of clear glass float in front of a quiet picture of folded coloured glass, in a light
+  and a dark version. The header and the status bar are capsules, the page between them is one pane (on the assistant's page
+  a second one holds the message box), and a glass sphere stands for the assistant. Petrol is the one accent: what can be pressed,
+  how far one is, and the icon beside a title. Amber is for what needs attention, red for what cannot be undone, has failed or was
+  refused. One typeface, chosen for legibility.
+- **Glass without a graphics card.** The system runs in virtual machines, where the processor draws every frame. The usual way
+  to such surfaces, `backdrop-filter`, blurs what is behind a pane again for every change. Nothing moves behind these panes, so
+  each one carries its own copies of the wallpaper, laid over the real one: in the middle, where the text is, blurred in advance
+  and tinted; along the rim sharp and a little larger, as the rounded edge of a thick pane enlarges what is behind it
+  (`styles/glass.css`). It is drawn once and then left alone, which three things take care of: what stands on a pane has a layer
+  of its own; all pages of the wizard have the same size; and an area fades out at its edges only while there is something to
+  scroll (`components/ScrollArea.tsx`). Measured with the image's Chromium in the real `cage`, on one processor core without a
+  graphics card:
+
+  | | Look before | Sea glass |
+  |---|---|---|
+  | Assistant's page, nothing happens | 1.7 % of the core | 0.8 % |
+  | Installation page, one answer a second | 3.5 % | 3.1 % |
+  | Typing ten letters a second | 14 % | 15 % |
+  | From pressing "Continue" to the text of the next page | 0.014 s | 0.010 s |
+  | All the work of one change on the installation page | 44 ms | 48 ms |
+
+- **What was tried and dropped, because it costs.** An SVG filter that bends the rim exactly (0.3 s for every change of page, up to
+  4 s on a quarter of a core). A page that fades in (its text stayed pale for more than a second on a slow computer). Panes as high as
+  their content (150 ms of work for each change): on an emulated computer the installer's encryption kept both processors busy, the
+  new pane had to wait for them, and the screen went on saying "Starting" for two minutes although the page itself knew better. No
+  test that asks the browser finds that. Look at the screen, on a slow computer that has something else to do.
+
+- **Four rules of the material.** Glass never lies on glass: lists, fields and quiet buttons are wells let into a pane
+  (`.well`). Text begins where the rim (`--rim`) ends, because the rim has no tint. The content scrolls inside a pane
+  (`.sheet__scroll`), never the pane. A pane's tint decides whether its text can be read, so it is changed only together with the
+  contrast test.
+- **The pictures are computed**, by `scripts/design/render_glass.py`: no photograph, no licence, and the recipe is in the
+  repository. After a change there: run it, look at the pages, run the contrast test.
 - **Shape before colour.** Status marks differ in shape as well as colour: solid is present, ring is absent (not an error),
-  dashed is in progress (for the current installation step it moves on with each answer of the installer), slashed is failed and retrying, barred is refused.
-  The disabled message box also has a dashed outline, the same "waiting" cue.
-- **Contrast.** `tests/tokens-contrast.test.ts` reads `src/styles/tokens.css` and checks, for light and dark, text >= 4.5:1
-  and control outlines, status marks and the focus ring >= 3:1. Colour follows `prefers-color-scheme`; there is no manual switch.
-- **Keyboard and focus.** Everything that can take focus shows a 2 px ring. In the install wizard the heading of each page takes
-  the focus when the page appears, and so does the recovery key when it replaces the button that showed it (`useFocusWhenShown`),
+  dashed is in progress (for the current installation step it moves on with each answer of the installer), slashed is failed
+  and retrying, barred is refused. A button that cannot be pressed is flat, without light on it.
+- **Contrast.** What is behind a text is not one colour but a picture, so `tests/glass-contrast.test.ts` lays every colour on
+  every spot of it as it is seen through the glass: text >= 4.5:1; the outlines of fields and choices, status marks and the focus
+  ring >= 3:1, in both themes. The outline of a quiet button is fainter: there the label says what it is. Colour follows `prefers-color-scheme`; there is no manual switch.
+- **Keyboard and focus.** Everything that can be operated shows a 3 px ring when it has the focus. In the install wizard the heading of
+  each page takes the focus when the page appears (without a ring: nothing can be done with it), and so does the recovery key when it replaces the button that showed it (`useFocusWhenShown`),
   so a screen reader announces them and the first Tab reaches the first control. On the assistant page nothing is interactive yet
   (the message box and Send are disabled, which is correct), so the only focusable thing is the conversation area when it scrolls,
   which Chromium makes keyboard-focusable.
-- **Motion.** Nothing is animated, and a test keeps it so. A virtual machine has no graphics card, so the processor draws every
-  frame: measured with the image's Chromium, one small turning mark took 31 % of a processor core for as long as the installation
-  ran, against 2 % without it. The current step's mark moves on once with each answer of the installer (every second) instead, and
-  stays still under `prefers-reduced-motion`.
-- **Size.** Designed for 1024x768 down to 800x600. On screens shorter than 44rem the vertical spacing tightens so the empty
-  state fits without scrolling; below that the conversation area scrolls.
+- **Motion.** What moves answers the person, is over within 300 ms, and a test keeps it so: a pressed button gives way. A new page is
+  simply there. Nothing turns or pulses by itself. One small turning mark took 31 % of a processor core for as long as the
+  installation ran, against 2 % without it; the current step's mark moves on once with each answer of the installer (every
+  second) instead. Under `prefers-reduced-motion` nothing moves.
+- **Less glass on request.** Under `prefers-reduced-transparency` and `prefers-contrast: more` the panes are solid and outlined.
+- **Size.** Made for 1280x800 and 1024x768, and usable down to 640x480. On screens shorter than 44rem the spacing tightens, so
+  that at 800x600 the last look before the installation and the whole list of steps still fit; what does not fit scrolls inside
+  its pane, and the buttons stay in sight.
 
 ## Tests
 
@@ -309,11 +347,13 @@ the node environment):
 | `tests/dev-proxy.test.ts` | The real `vite.config.ts` dev server in front of a stand-in backend: the header reaches the backend and not the page, a replaced token file is picked up without a restart, a missing file or no variable forwards the request without a header; a post from the page reaches the backend as its own page's, one from another site with its own origin. |
 | `hooks/useInstaller.test.tsx`, `features/install/*.test.ts(x)`, `services/install.test.ts` | The install wizard: every step, refusal and failure, a lost answer, a changed disk list, what is sent, and that neither secret stays in the page. |
 | `tests/installer-contract.test.ts` | Every step the installer has today reads as a sentence on the progress page; the page waits longer for the installer than the backend does. |
-| `tests/layout-contract.test.ts` | Every area that scrolls holds the hidden texts in it, so the page itself never gets a second scrollbar; no style sheet animates anything. |
+| `features/install/StepLayout.test.tsx` | The frame of a wizard page: named by its title alone, which question it is, buttons outside the part that scrolls, focus on the heading without scrolling a notice away, Enter does not reload the page. |
+| `tests/layout-contract.test.ts` | Every area that scrolls holds the hidden texts in it, so the page itself never gets a second scrollbar; what moves is short, ends, and is not there under `prefers-reduced-motion`; no filter is computed over a pane; what stands on a pane has a layer of its own, all pages of the wizard have one size and nothing fades that cannot scroll, so that the glass is drawn once; no text on the untinted rim; the colour of an outline is never a fill. |
+| `components/ScrollArea.test.tsx` | The area says when it holds more than it can show, watching both its own size and its content's. |
 | `tests/production-bundle.test.ts` | A real production build with the dev variables set to marker values: no variable name, path, token, proxy target, `Authorization` or `Bearer` text in any output file. |
 | `tests/package-contract.test.ts` | Every package of the lock file accepts the Node versions `engines` names, and `engines` includes Debian's; it names no npm version; the lock file records the same engines. |
 | `tests/architecture.test.ts` | The layering above: each folder imports only the folders it may; nothing under `src/` imports from outside `src/`. |
-| `tests/tokens-contrast.test.ts` | WCAG AA contrast of the tokens in both themes. |
+| `tests/glass-contrast.test.ts` | WCAG AA on glass: every text and mark colour over every spot of the blurred wallpaper, seen through the thinnest and the thickest tint, on a pane, in a well and without transparency, in both themes; the text on filled buttons. |
 | `tests/privacy-contract.test.ts` | Static privacy guards (network only in the API client, no storage, no credential handling, no absolute or protocol-relative URLs, no inline script or style), the guards' own detection of the leaks they exist for, the entry page, and the Content-Security-Policy (including that this document quotes it). |
 
 jsdom has no layout or CSS engine, so visual quality, focus rings and responsive behaviour are checked by looking at the
@@ -321,30 +361,26 @@ built app in a browser, not by these tests.
 
 ## Verification record
 
-Recorded at M1.4b (frontend part), on Node 20.18.1 with npm 10.8.2 (Windows). Since then the type check, the lint, the tests and
-the build are part of `scripts/test/run-offline.sh`; the numbers of the last run are in
-[DEVELOPMENT_STATUS](../../DEVELOPMENT_STATUS.md).
+The type check, the lint, the tests and the build are part of `scripts/test/run-offline.sh`; the numbers of the last run are in
+[DEVELOPMENT_STATUS](../../DEVELOPMENT_STATUS.md). What they cannot show was checked like this for the current look (2026-12-25):
 
-- **Checks:** `npm run typecheck`, `npm test` (13 files, 249 tests), `npm run lint`, `npm run build` and `npm audit` (0
-  vulnerabilities) pass. Mutation check, in a scratch copy: 31 deliberate breaks of the token-file, session and privacy code
-  (the loopback check removed, the header named wrongly, the file read once, `credentials` changed, the 401 mapping or its
-  copy changed, the dev settings imported into the app or baked in at build time, a request outside the client, and others)
-  each made the suite fail.
-- **Real backend, through the dev proxy header:** the backend as committed before the session endpoints were added (bearer
-  token only), started from a scratch export with scratch data and token paths on the default port; `npm run build`, then
-  `npm run preview` with `PAI_DEV_TOKEN_FILE` naming the token file. `GET /health` through the proxy returned 200. In Chromium
-  the status bar read "Backend connected" with the version, the URL had no fragment or query, cookies and web storage were
-  empty, and the page requested only its own origin. Without `PAI_DEV_TOKEN_FILE` the proxy returned 401 and the status bar read "No valid
-  session" with the explanation, a barred mark and no retries (one `/health` request). At 800x600 and 1024x768 the longer
-  message wraps inside the bar without overflow (measured; the screenshots of an emulated size were cropped by the pane).
-- **Build size:** `index.html` 0.7 kB; JavaScript 232 kB (73 kB gzip); CSS 5.0 kB (1.8 kB gzip); two font files 34 kB and 19 kB
-  (only the Latin file is downloaded for English text); about 300 kB in total. The built script no longer contains the word
-  "Authorization".
-- **Debian 13 (trixie) toolchain, Node 20.19.2 with npm 9.2.0, in a throwaway container, at M1.4a (209 tests then):** `npm ci`,
-  typecheck, tests, build and lint passed; before the `engines` change the same `npm ci` stopped with `EBADENGINE`. Not repeated
-  at M1.4b.
-- **Not run at M1.4b:** the UI served by the backend, the launcher installing the cookie, the Chromium kiosk, the strict policy against the
-  backend's own headers, a screen reader. All but the last have been run since, on the image.
+- **On the image, in the real kiosk:** the wizard test presses real keys on a booted ISO, reads the screen with text
+  recognition, goes through every page, installs, restarts, unlocks the installed system and finds the assistant's page there;
+  the start-menu test finds the first question after a start from the medium's own menu. So the page is served by the backend
+  under the strict policy above, and signed in by the launcher's cookie.
+- **Pictures of every page**, taken with the image's Chromium: light and dark, at 640x480, 800x600, 1024x768, 1280x800 and
+  1920x1080, and without transparency and with strong contrast.
+- **Layout:** every page at seven sizes from 640x480 to 2560x1440 (77 pages) was loaded and measured in the image's Chromium: no
+  text cut, nothing outside the screen, no second scrollbar, every button in sight at the pane's lower edge, no glass on glass, and
+  a fading edge exactly where there is something to scroll.
+- **Text recognition:** `tesseract`, called as the wizard test calls it, reads every phrase that test waits for from these pictures.
+- **Processor time and page changes:** the table under [Design and accessibility](#design-and-accessibility), measured on a
+  quiet machine with nothing else running.
+- **Breakages:** 58 deliberate ones in the interface were each noticed by a test. One was noticed only sometimes at first,
+  because its test looked at the page before the installer's next answer had arrived; it waits for that now.
+- **Build size:** JavaScript 255 kB (80 kB gzip), CSS 14 kB (4 kB gzip), two font files 34 kB and 19 kB, and the pictures: 232 kB
+  for the light theme, 258 kB for the dark one. A window loads the pictures of its own theme only.
+- **Not checked:** a screen reader, a real display.
 
 ## Known limits
 

@@ -2,10 +2,11 @@ import { useId, useState } from 'react';
 import { StateMark } from '../../components/StateMark';
 import type { ApiClient } from '../../services/api-client';
 import { acknowledgeRecoveryKey, revealRecoveryKey } from '../../services/install';
+import { StepLayout } from './StepLayout';
 import { useAttempt } from './useAttempt';
 import { useFocusWhenShown } from './useFocusWhenShown';
 
-interface RecoveryKeyPanelProps {
+interface RecoveryKeyStepProps {
   client: ApiClient;
   refresh: () => Promise<void>;
 }
@@ -13,7 +14,7 @@ interface RecoveryKeyPanelProps {
 function RecoveryKey({ value }: { value: string }) {
   const box = useFocusWhenShown<HTMLFieldSetElement>();
   return (
-    <fieldset ref={box} tabIndex={-1} className="recovery-key">
+    <fieldset ref={box} tabIndex={-1} className="recovery-key well">
       <legend className="visually-hidden">Recovery key</legend>
       <code>{value}</code>
     </fieldset>
@@ -27,7 +28,7 @@ function RecoveryKey({ value }: { value: string }) {
  * waiting to be confirmed. Once the installer says it is confirmed, the parent stops rendering this, and React drops the
  * state with it: the page does not need to remember to forget the key.
  */
-export function RecoveryKeyPanel({ client, refresh }: RecoveryKeyPanelProps) {
+export function RecoveryKeyStep({ client, refresh }: RecoveryKeyStepProps) {
   const savedId = useId();
   const [key, setKey] = useState<string | null>(null);
   const [saved, setSaved] = useState(false);
@@ -42,37 +43,58 @@ export function RecoveryKeyPanel({ client, refresh }: RecoveryKeyPanelProps) {
     }, 'The confirmation did not go through. Try again.');
 
   return (
-    <>
-      <p className="install-step__intro">
+    <StepLayout
+      title="Installed. Keep the recovery key."
+      icon="key"
+      actions={
+        key === null ? (
+          <button
+            key="show"
+            type="button"
+            className="button button--primary"
+            onClick={() => void show()}
+            disabled={busy}
+          >
+            Show the recovery key
+          </button>
+        ) : (
+          <button
+            key="confirm"
+            type="button"
+            className="button button--primary"
+            onClick={() => void confirm()}
+            disabled={!saved || busy}
+          >
+            Continue
+          </button>
+        )
+      }
+    >
+      <p className="step__intro">
         The recovery key opens the disk if the passphrase is forgotten. Write it down and keep it apart from this
         computer. Once you confirm, it cannot be shown again.
       </p>
-      {key === null ? (
-        <div className="install-actions">
-          <button type="button" className="install-button" onClick={() => void show()} disabled={busy}>
-            Show the recovery key
-          </button>
-        </div>
-      ) : (
+      {key !== null && (
         <>
           <RecoveryKey value={key} />
-          <div className="install-field install-field--check">
-            <input id={savedId} type="checkbox" checked={saved} onChange={(event) => setSaved(event.target.checked)} />
+          <div className="confirmation">
+            <input
+              id={savedId}
+              className="choice"
+              type="checkbox"
+              checked={saved}
+              onChange={(event) => setSaved(event.target.checked)}
+            />
             <label htmlFor={savedId}>I have written the recovery key down and kept it safe.</label>
-          </div>
-          <div className="install-actions">
-            <button type="button" className="install-button" onClick={() => void confirm()} disabled={!saved || busy}>
-              Continue
-            </button>
           </div>
         </>
       )}
       {problem !== null && (
-        <p className="install-note install-note--attention" role="alert">
+        <p className="note note--attention" role="alert">
           <StateMark kind="slashed" />
           {problem}
         </p>
       )}
-    </>
+    </StepLayout>
   );
 }

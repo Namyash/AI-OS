@@ -1,9 +1,8 @@
 .starting {
-  display: grid;
-  place-items: center;
-  min-height: 0;
-  padding: var(--gutter);
-  color: var(--ink-muted);
+  align-items: center;
+  gap: var(--space-6);
+  max-width: 28rem;
+  padding: var(--sheet-padding);
   text-align: center;
 }
 

@@ -14,6 +14,8 @@ python -m venv .venv
 ./.venv/Scripts/python.exe -m pip install -e ".[dev]"     # Windows; use .venv/bin/python elsewhere
 ```
 
+Only the tests of the interface's pictures (`tests/design`) need more, the `design` extra, and are skipped without it.
+
 ## Everyday commands
 
 ```bash
@@ -35,8 +37,8 @@ bash scripts/test/run-offline.sh --coverage   # also lists the lines and branche
 
 This is the run to trust. It uses Debian with the versions the image ships, an unprivileged user and a **container without a
 network**, so a test that needs the internet, root or something on your machine fails here. It runs the backend, the kiosk, the
-installer, the security policies, the boot harness, the self-check script and the frontend (type check, lint, tests, build). It needs
-Docker; only the first run downloads anything. `tests/security/test_offline_runner.py` fails when a test file is not part of it.
+installer, the security policies, the boot harness, the self-check script, the interface's pictures and the frontend (type check,
+lint, tests, build). It needs Docker; only the first run downloads anything. `tests/security/test_offline_runner.py` fails when a test file is not part of it.
 
 **How a test waits.** A limit on something that must happen is there to end a test that hangs, not to measure: `HANG_TIMEOUT` (30 s)
 in the Python suites, 10 s for `findBy...` and `waitFor` in the interface's (`src/test/setup.ts`). Only a test about a limit sets a short
