@@ -1,0 +1,11 @@
+#!/bin/sh
+# Runs inside the image chroot at build time: enable the service that runs AI models and the connections to the one that keeps
+# them and the one that fetches them (which start with the first request), and see that the engine starts here.
+#
+# The engine is compiled in another container (os/build/Dockerfile). Started once inside the finished root filesystem it shows
+# that the libraries of the system it needs are really on the image; without this, a missing one would be found on a user's
+# machine. (Its parts for the processors are opened when a model is loaded: tests/end_to_end/test_engine_iso.py.) The accounts
+# are created by the hook of os/systemd. File modes are set for every file by os/build/assemble-config.sh.
+set -e
+/usr/lib/pai/llama/llama-server --version
+systemctl enable pai-llm.service pai-models.socket pai-download.socket

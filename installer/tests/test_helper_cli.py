@@ -1,4 +1,4 @@
-"""The helper's command line: root only, named accounts must exist, systemd must have passed the socket."""
+"""The helper's command line: root only, for named accounts. (The rest of its life: helper_service/tests.)"""
 
 from __future__ import annotations
 
@@ -6,10 +6,10 @@ from typing import Any
 
 import pytest
 
+from helper_service import server
+from helper_service.server import ConnectionPolicy
 from installer.errors import EXIT_CONFIG, EXIT_NOPERM, EXIT_OK
-from installer.helper import cli
-from installer.helper.cli import main, resolve_uids
-from installer.helper.server import ConnectionPolicy
+from installer.helper.cli import main
 
 
 class FakeListener:
@@ -21,7 +21,7 @@ class FakeListener:
 
 @pytest.fixture(autouse=True)
 def keep_signal_handlers(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(cli.signal, "signal", lambda *_arguments: None)
+    monkeypatch.setattr(server.signal, "signal", lambda *_arguments: None)
 
 
 def accounts(table: dict[str, int]):
@@ -73,29 +73,3 @@ def test_an_account_that_does_not_exist_is_a_configuration_error_not_nobody() ->
 def test_without_a_socket_from_systemd_it_refuses() -> None:
     code, seen = run(["--allow-user", "pai"], listener=None, environ={})
     assert code == EXIT_CONFIG and seen == {}
-
-
-def test_a_stop_signal_ends_the_service_cleanly_and_closes_the_socket() -> None:
-    listener = FakeListener()
-
-    def serve(*_arguments: Any) -> None:
-        raise SystemExit(EXIT_OK)
-
-    assert main(["--allow-user", "pai"], geteuid=lambda: 0, listener=listener, serve=serve, lookup=lambda _: 1) == 0
-    assert listener.closed
-
-
-def test_resolve_uids_names_the_account_that_is_missing() -> None:
-    with pytest.raises(ValueError, match="'typo'"):
-        resolve_uids(["pai", "typo"], accounts({"pai": 1}))
-
-
-def test_the_real_lookup_finds_root_where_accounts_exist() -> None:
-    pwd = pytest.importorskip("pwd")
-    assert resolve_uids(["root"]) == frozenset({pwd.getpwnam("root").pw_uid}) == frozenset({0})
-
-
-def test_the_stop_signal_ends_the_process_with_success() -> None:
-    with pytest.raises(SystemExit) as stop:
-        cli._stop(15, None)
-    assert stop.value.code == EXIT_OK

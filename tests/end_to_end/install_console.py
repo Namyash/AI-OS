@@ -338,7 +338,7 @@ def wrong_passphrase_problems(
 def installed_boot_problems(
     text: str, *, prompts_seen: int, typed: int, timed_out: bool, powered_off: bool, echoed_secret: bool
 ) -> list[str]:
-    """Why this console is not a clean boot of an installed system (unlock, then a self-check that passes all 18)."""
+    """Why this console is not a clean boot of an installed system (unlock, then a self-check that passes)."""
     problems: list[str] = []
     if timed_out:
         problems.append("the boot did not finish within the timeout (see PAI_INSTALL_BOOT_TIMEOUT)")
@@ -400,7 +400,8 @@ def wizard_problems(output: str, *, timed_out: bool, exited_by_itself: bool, ech
 
 # What the last page of each run driven on the screen shows, by the run's label (container_wizard.py).
 SCREEN_RUNS = {
-    "installed": "the installed system unlocked and showed the assistant",
+    "installed": "the installed system took only the good model of a disc, and answered with it",
+    "again": "after a restart the model answered again, and the earlier conversation was still there",
     "start-menu": "the medium started through its own menu and showed the installer",
 }
 

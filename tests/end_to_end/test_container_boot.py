@@ -111,10 +111,9 @@ def test_no_matching_pair_is_an_error_that_names_what_was_found(paths: list[str]
         select_boot_files(paths)
 
 
-def _command() -> list[str]:
-    return qemu_command(
-        kernel=Path("/work/kernel"), initrd=Path("/work/initrd"), iso=Path("/iso/boot.iso"), memory_mib=3072, cpus=3
-    )
+def _command(**more: bool) -> list[str]:
+    files = {"kernel": Path("/work/kernel"), "initrd": Path("/work/initrd"), "iso": Path("/iso/boot.iso")}
+    return qemu_command(**files, memory_mib=3072, cpus=3, **more)
 
 
 def _option(command: list[str], flag: str) -> str:
@@ -195,6 +194,8 @@ def test_the_nic_is_user_mode_and_restricted() -> None:
     command = _command()
     assert _option(command, "-netdev").split(",") == ["user", "id=net0", "restrict=on"]
     assert "netdev=net0" in _option(command, "-device")
+    ordinary = _command(ordinary_network=True)
+    assert _option(ordinary, "-netdev") == "user,id=net0", "with a router and a name server, for the test that asks one"
 
 
 def test_kernel_arguments_enable_the_selfcheck_and_keep_output_complete() -> None:

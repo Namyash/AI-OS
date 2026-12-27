@@ -5,7 +5,7 @@ systemd units for the platform services, each sandboxed. Milestone M1.3. Overlay
 | File | Purpose |
 |---|---|
 | `rootfs/etc/systemd/system/pai-backend.service` | The backend API (`python3 -s -m backend` from `/opt/pai`; `-s` keeps the interpreter from loading code out of the service's own writable home), user `pai`, full sandbox. |
-| `rootfs/usr/lib/sysusers.d/pai.conf` | System accounts `pai` (backend), `pai-ui` (the kiosk, `pai-kiosk.service`), `pai-selfcheck` (the boot self-check) and `pai-llm` (model runtime, a later phase). No unit uses `pai-llm` yet; it is created now so that its UID is fixed in the image. `pai-ui` is a member of group `pai` so it can read, not write, the token; `pai-llm` joins no group. |
+| `rootfs/usr/lib/sysusers.d/pai.conf` | System accounts `pai` (backend), `pai-ui` (the kiosk, `pai-kiosk.service`), `pai-selfcheck` (the boot self-check), and `pai-llm`, `pai-models` and `pai-download` (the engine for AI models, the store of them and the download, `os/llm`). `pai-ui` is a member of group `pai` so it can read, not write, the token. `pai` and `pai-selfcheck` are members of group `pai-llm` so they can talk to the engine. `pai` is also a member of group `pai-download`, to read how far a download is. `pai-llm`, `pai-models` and `pai-download` themselves join no group. |
 | `hooks/0200-enable-pai-backend.hook.chroot` | Creates the accounts (fixing their UIDs in the image) and enables the unit. |
 
 The state directory `/var/lib/pai` is `0700` (private to `pai`); only `/run/pai`, which holds the token, is shared with the kiosk group.
@@ -21,6 +21,8 @@ A new unit gets the baseline sandbox (see the policy tables in that file) or fai
 
 - **drop-ins** (`<unit>.service.d/*.conf`, `service.d/*.conf`): a drop-in changes a unit after the fact, so the lint of the unit file would
   say nothing about it. Put the setting in the unit file.
+- **generators** (`system-generators`, `system-environment-generators`): what they write is a drop-in too. There is one, `pai-llm-threads` in `os/llm`;
+  `tests/security/test_engine_threads.py` tests it and fails when another one comes along.
 - **command lines run with full privileges**: an `Exec*=` command prefixed `+`, `!` or `!!` runs outside the unit's `User=`, capability
   bound and sandbox.
 - **a `SystemCallFilter=` that systemd reads as weaker than it looks**: the first line must be an allow list (no `~`), `~` counts only at

@@ -422,27 +422,101 @@ def start_menu_stages(boot_timeout_s: float = FIRST_PAGE_TIMEOUT_S) -> list[Stag
     ]
 
 
-def installed_stages(passphrase: str, boot_timeout_s: float = FIRST_PAGE_TIMEOUT_S) -> list[Stage]:
+def installed_stages(
+    passphrase: str, boot_timeout_s: float = FIRST_PAGE_TIMEOUT_S, *, with_models: bool = False
+) -> list[Stage]:
     """What a person does at the first start of the installed system: type the passphrase at the unlock prompt (on the
     screen: the installed kernel line has no serial console, as a real one has none), then wait for the assistant.
+    ``with_models``: the disc of models_disc.py is in the drive. The person brings a model in and talks to it.
 
     The installer's own page must not come up: an installed system has no helper, so nothing there can start an
     installation.
     """
-
-    def unlock(driver: Driver) -> None:
-        driver.type(passphrase)
-        driver.keys("ret")
 
     def assistant_is_up(driver: Driver) -> None:
         driver.wait_for("Backend connected", 300, stage="assistant")
         text, _ = driver.screen()
         if phrase_present(text, "Choose the disk to install on"):
             raise StageError("stage assistant: the installed system shows the install wizard")
+        if with_models:
+            driver.keys("tab", "ret")  # the button "Models"
 
     return [
-        Stage("unlock", "unlock disk cryptroot", unlock, timeout_s=boot_timeout_s, keep_screenshot=False),
-        Stage("assistant", "The assistant is not available yet", assistant_is_up, timeout_s=boot_timeout_s),
+        unlock_stage(passphrase, boot_timeout_s),
+        Stage("assistant", "Choose a model to begin", assistant_is_up, timeout_s=boot_timeout_s),
+        *(models_stages() if with_models else []),
+    ]
+
+
+def unlock_stage(passphrase: str, boot_timeout_s: float) -> Stage:
+    def unlock(driver: Driver) -> None:
+        driver.type(passphrase)
+        driver.keys("ret")
+
+    return Stage("unlock", "unlock disk cryptroot", unlock, timeout_s=boot_timeout_s, keep_screenshot=False)
+
+
+FIRST_QUESTION, SECOND_QUESTION = "what is a toy", "good morning"
+ANSWER = "Hello, I am the toy model."  # whatever it is asked (model_runtime/tests/toy_model.py)
+
+
+def ask(question: str) -> Callable[[Driver], None]:
+    """Type into the message box, which has the focus as soon as something can be written, and wait for the answer."""
+
+    def act(driver: Driver) -> None:
+        driver.type(question)
+        driver.keys("ret")
+        driver.wait_for(ANSWER, 600, stage="answer")
+
+    return act
+
+
+def models_stages() -> list[Stage]:
+    """On the page of the models: what must not come in does not, a good model does. Then the person uses it and asks it
+    something.
+
+    Keyboard only. A page and a note that replaces something take the focus, so the next Tab leads to the next control.
+    """
+
+    def bring_in_the_damaged_one(driver: Driver) -> None:
+        text, _ = driver.screen()
+        if not phrase_present(text, "This is not a model file"):
+            raise StageError("stage models: the letter on the disc is not called one")
+        driver.keys("tab", "ret")  # the first model that has a button
+
+    def bring_in_the_good_one(driver: Driver) -> None:
+        driver.keys("tab", "tab", "ret")  # past the damaged one, which could be tried again
+
+    def use_it(driver: Driver) -> None:
+        driver.keys("tab", "ret")
+
+    def go_back(driver: Driver) -> None:
+        # Past its checksum, the damaged model on the disc and the search field, to the button "Back".
+        driver.keys("tab", "tab", "tab", "tab", "ret")
+
+    return [
+        Stage("models", "There is not enough room on the disk", bring_in_the_damaged_one),
+        Stage("damaged", "Bad model was not brought in. The file is damaged", bring_in_the_good_one),
+        Stage("brought-in", "Its checksum matches the one on the disc", use_it),
+        Stage("in-use", "In use. To delete it, stop using it first", go_back),
+        Stage("talk", "Talk to Toy model", ask(FIRST_QUESTION)),
+        Stage("answer", ANSWER, lambda _driver: None),
+    ]
+
+
+def stages_after_a_restart(passphrase: str, boot_timeout_s: float = FIRST_PAGE_TIMEOUT_S) -> list[Stage]:
+    """The next start of the same system, without the disc: the model is loaded again by itself and answers, and the
+    conversation of before is still there."""
+
+    def ask_and_look_back(driver: Driver) -> None:
+        ask(SECOND_QUESTION)(driver)
+        driver.wait_for("Message the assistant", 300, stage="answer")  # the answer has ended, so the box is empty again
+        driver.keys("tab", "tab", "ret")  # past "Models" to "Earlier conversations"
+
+    return [
+        unlock_stage(passphrase, boot_timeout_s),
+        Stage("talk", "Talk to Toy model", ask_and_look_back, timeout_s=boot_timeout_s),
+        Stage("earlier", FIRST_QUESTION, lambda _driver: None),
     ]
 
 
@@ -557,12 +631,18 @@ MONITOR_OPTION = f"unix:{MONITOR_SOCKET},server,nowait"
 
 
 def run_installed(args: argparse.Namespace) -> int:
-    """Boots the installed disk through its own GRUB and types the passphrase at the unlock prompt it shows."""
+    """Boots the installed disk through its own GRUB and types the passphrase at the unlock prompt it shows. With a disc
+    in the drive it goes on to the page of the models."""
     settings = json.loads(WIZARD_INPUT.read_text(encoding="utf-8"))
     command = _install.disk_boot_command(
-        memory_mib=args.memory_mib, cpus=args.cpus, firmware=None, monitor=MONITOR_OPTION
+        memory_mib=args.memory_mib, cpus=args.cpus, firmware=None, monitor=MONITOR_OPTION, disc=args.disc
     )
-    return drive_to_the_last_page("installed", command, installed_stages(settings["passphrase"], args.boot_timeout))
+    if args.again:
+        return drive_to_the_last_page(
+            "again", command, stages_after_a_restart(settings["passphrase"], args.boot_timeout)
+        )
+    stages = installed_stages(settings["passphrase"], args.boot_timeout, with_models=args.disc is not None)
+    return drive_to_the_last_page("installed", command, stages)
 
 
 def run_start_menu(args: argparse.Namespace) -> int:
@@ -655,6 +735,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     installed.add_argument("--memory-mib", type=int, required=True)
     installed.add_argument("--cpus", type=int, required=True)
     installed.add_argument("--boot-timeout", type=float, default=FIRST_PAGE_TIMEOUT_S)
+    installed.add_argument("--disc", type=Path, help="the image of a disc with models for the drive")
+    installed.add_argument("--again", action="store_true", help="the start after the one with the disc")
     modes.add_parser("prepare").add_argument("--disk-gib", type=int, required=True)
     modes.add_parser("export-shots")
     args = parser.parse_args(argv)

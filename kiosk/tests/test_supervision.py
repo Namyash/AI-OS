@@ -192,7 +192,14 @@ def test_a_closed_pipe_is_the_end_at_once(clock: Clock, monkeypatch: pytest.Monk
 class Stage:
     """``run`` with a browser that starts and a page that fails, recording the clean-up in order."""
 
-    def __init__(self, monkeypatch: pytest.MonkeyPatch, *, retire_fails: bool = False) -> None:
+    def __init__(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        *,
+        retire_fails: bool = False,
+        pipe_closed: bool = False,
+        exit_status: Callable[[], int | None] = lambda: None,
+    ) -> None:
         self.happened: list[str] = []
 
         class Ready:
@@ -207,8 +214,9 @@ class Stage:
             raise KioskError("the page failed")
 
         browser = SimpleNamespace(
-            pid=1, reply_fd=-1, command_fd=-1, stop=lambda _grace: self.happened.append("browser")
+            pid=1, reply_fd=-1, command_fd=-1, poll=exit_status, stop=lambda _grace: self.happened.append("browser")
         )
+        pipe = SimpleNamespace(closed=pipe_closed, close=lambda: self.happened.append("pipe"))
         session = Session("session-0123456789", HOUR, 0.0, 0.0)
         monkeypatch.setattr(launcher, "resolve_executable", lambda _name: "/usr/bin/browser")
         monkeypatch.setattr(launcher, "build_command", lambda *_args: ["browser"])
@@ -216,9 +224,7 @@ class Stage:
         monkeypatch.setattr(launcher, "prepare_profile", lambda _path: None)
         monkeypatch.setattr(launcher, "ReadyFile", Ready)
         monkeypatch.setattr(launcher, "spawn", lambda *_args: browser)
-        monkeypatch.setattr(
-            launcher, "CdpClient", lambda *_args: SimpleNamespace(close=lambda: self.happened.append("pipe"))
-        )
+        monkeypatch.setattr(launcher, "CdpClient", lambda *_args: pipe)
         monkeypatch.setattr(launcher.handoff, "wait_for_handoff", lambda *_args: (Endpoint(ORIGIN), "token-value-0123"))
         monkeypatch.setattr(launcher.handoff, "mint_session", lambda *_args, **_kwargs: session)
         monkeypatch.setattr(PageDriver, "attach_page", fail)
@@ -236,6 +242,25 @@ def test_stop_requests_are_held_before_anything_is_cleaned_up(monkeypatch: pytes
     with pytest.raises(KioskError, match="the page failed"):
         stage.run()
     assert stage.happened == ["stop requests held", "readiness file", "browser", "pipe"]
+
+
+def test_a_browser_that_dies_is_reported_with_its_status_even_when_its_pipe_is_missed_first(
+    clock: Clock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    died = clock.running + 0.5
+    stage = Stage(monkeypatch, pipe_closed=True, exit_status=lambda: 7 if clock.running >= died else None)
+    with pytest.raises(KioskError, match=r"exited unexpectedly \(status 7\)"):
+        stage.run()
+    assert stage.happened == ["stop requests held", "readiness file", "browser", "pipe"]
+
+
+def test_a_browser_that_goes_on_without_its_pipe_is_not_waited_for_long(
+    clock: Clock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    began = clock.running
+    with pytest.raises(KioskError, match="the page failed"):
+        Stage(monkeypatch, pipe_closed=True).run()
+    assert clock.running - began <= 3
 
 
 def test_a_readiness_file_that_cannot_be_written_does_not_leave_the_browser_running(

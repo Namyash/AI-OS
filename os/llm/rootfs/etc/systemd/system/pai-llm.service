@@ -1,0 +1,139 @@
+# The program that runs AI models: llama-server of llama.cpp, compiled by os/build/Dockerfile. Design and reasons:
+# docs/architecture/LOCAL_AI_DESIGN.md. It reads model files that come from strangers, so it is locked in as if it were already
+# taken over: no network, no other programs, nothing to write to, and nobody can talk to it but the backend and the self-check.
+# model_runtime/tests/integration puts a stranger's program in its place and lets it try to get out.
+#
+# pai-lint: waive UMask: the engine creates its connection (/run/pai-llm/engine.sock) itself, and connecting to it needs write permission on that file. With 0077 only the engine's own account could connect; with 0007 the group pai-llm can, whose only members are the backend and the self-check. The folder around it is 0750, and the connection is the only file the service ever creates.
+[Unit]
+Description=Private AI OS model runtime (llama.cpp)
+
+[Service]
+Type=exec
+User=pai-llm
+Group=pai-llm
+# Not a folder somebody else can write to: besides its own folder the engine looks for its processor parts in the current one.
+WorkingDirectory=/
+# --models-dir               what is there; the engine itself lists, measures, loads and unloads models
+# --models-max 1             one at a time: 8 GB of memory is the machine this is made for
+# --no-models-autoload       a model is loaded when the backend says so, not because a request names it
+# --models-memory-margin 1   switches on the measuring (how much memory would this model need?) without loading; on a machine
+#                            without a graphics card the number itself has no effect
+# --load-mode none           the weights are in memory once. By default the file is mapped as well: then a model that is too large
+#                            loads all the same, and the system reads from the disk without end. So it ends at once, and we can say so
+# --ctx-size, --parallel     one conversation of at most 8192 tokens (about a dozen pages). By default the engine takes the longest one
+#                            the model was made for, which can need more memory than the model itself
+# --ctx-checkpoints 2        some models cannot go back in a conversation without a copy of what they remember. By default there
+#                            can be 32, up to 4 GB; two are enough to answer again, or to go on when the last answer was changed
+# --batch-size, --ubatch-size  it reads so many tokens at once, and only hears between two such pieces that somebody has pressed
+#                            "Stop". By default these are 2048: then the next question had to wait for 20 seconds with a small model,
+#                            and for minutes with a large one. Reading is as fast with small pieces, and they need less memory
+# --cache-ram 0              by default it remembers earlier questions in up to 8 GB of memory
+# These six decide how much memory a model needs; model_runtime/manager/fit.py calculates with them.
+# --offline, --no-ui         never look for models on the internet; no web page of its own
+# --log-verbosity 1          errors only, and of these only some are kept: see LogFilterPatterns= below
+# What is NOT here matters as much: --tools, --agent and --mcp-* would let it run commands for an AI.
+ExecStart=/usr/lib/pai/llama/llama-server \
+    --host /run/pai-llm/engine.sock \
+    --models-dir /var/lib/pai-models \
+    --models-max 1 \
+    --no-models-autoload \
+    --models-memory-margin 1 \
+    --load-mode none \
+    --ctx-size 8192 \
+    --parallel 1 \
+    --ctx-checkpoints 2 \
+    --batch-size 128 \
+    --ubatch-size 128 \
+    --cache-ram 0 \
+    --offline \
+    --no-ui \
+    --log-verbosity 1
+SyslogIdentifier=pai-llm
+# What it may leave in the system's log: why a model could not be loaded or the service could not start. Every other line is
+# dropped, because errors can quote what a person asked: a question that cannot be read is repeated in full in the message about it.
+LogFilterPatterns=^(\[ *[0-9]+\] )?[0-9.]+ E (llama_|ggml_|gguf_|common_fit_params|srv +(load|load_model|start|server_run_i): )
+Restart=on-failure
+RestartSec=2
+
+# The connection. The engine leaves its socket file behind when it ends and cannot start while an old one is there, so the
+# folder has to go with it: Preserve=no removes it whenever the service stops, a crash and an automatic restart included.
+RuntimeDirectory=pai-llm
+RuntimeDirectoryMode=0750
+RuntimeDirectoryPreserve=no
+UMask=0007
+LimitCORE=0
+# It never writes a file. With this it cannot write a single byte into one, so it cannot fill the folder of its connection
+# either, which lies in the memory that all services share for their small files.
+LimitFSIZE=0
+
+# Memory. Whatever a model does, the rest of the system keeps 15 %: 1.2 GB of 8 GB, more than twice the 0.5 GB that the system
+# with its window needs (measured on the image). If memory runs out all the same, the process of the model is ended first (not
+# the window, not the backend), and the service itself goes on.
+MemoryMax=85%
+MemorySwapMax=0
+OOMScoreAdjust=500
+OOMPolicy=continue
+# Threads, not programs: with a model loaded about three for every processor of the computer.
+TasksMax=1024
+
+# Sandbox: what every service of the image has (tests/security/test_systemd_units.py) ...
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+ProtectSystem=strict
+ProtectHome=yes
+# Temporary files in memory only, gone when the service stops. "yes" would put those of /var/tmp on the disk.
+PrivateTmp=disconnected
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+ProcSubset=pid
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+SystemCallErrorNumber=EPERM
+# Beyond what the other services give up: a program can be started from a file that exists only in memory (memfd_create), whatever
+# NoExecPaths= says; a key ring keeps what is put into it after the service has ended; io_uring and userfaultfd are known from
+# attacks on the kernel, which is all that is left between a taken-over engine and the system, and the engine needs neither.
+SystemCallFilter=~memfd_create @keyring io_uring_setup io_uring_enter io_uring_register userfaultfd
+
+# ... and what only this one has. A network of its own with nothing in it but itself: the engine and the process of the loaded
+# model talk to each other there. There is no way out of it, whatever the firewall says.
+PrivateNetwork=yes
+RestrictAddressFamilies=AF_UNIX AF_INET
+IPAddressDeny=any
+IPAddressAllow=localhost
+# It can start nothing but itself: no shell, no Python, no other program of the system, and none it brought along. "/" does not
+# include the places that get a mount of their own (PrivateTmp=, BindPaths=), so these are named too. Loading a library counts as
+# executing it, so the five that the engine is made with are allowed, but not their folder: programs lie in it as well.
+NoExecPaths=/ /run/pai-llm /tmp /var/lib/pai-models /var/tmp
+ExecPaths=/usr/lib/pai/llama \
+    /usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2 \
+    /usr/lib/x86_64-linux-gnu/libc.so.6 \
+    /usr/lib/x86_64-linux-gnu/libgcc_s.so.1 \
+    /usr/lib/x86_64-linux-gnu/libm.so.6 \
+    /usr/lib/x86_64-linux-gnu/libstdc++.so.6
+# Of the running system it sees only what it needs: /run and /var are empty for it but for its connection and the models. There
+# lie the data of the other services and their connections, and one of these looks up internet names for anybody who asks, which
+# would be a way out without a network. A list of what is forbidden would not do: most of these folders are made after this
+# service has started. For the rest, which is always there, it does: our code, attached discs, memory shared between programs
+# (the older kind of which has no path, but a world of its own: PrivateIPC=).
+# (noexec stands here and not above: a folder that is named in NoExecPaths= as well is not replaced by an empty one.)
+TemporaryFileSystem=/run:ro,noexec /var:ro,noexec
+BindPaths=/run/pai-llm
+BindReadOnlyPaths=/var/lib/pai-models
+InaccessiblePaths=/opt/pai /dev/shm /dev/mqueue -/dev/hugepages -/media -/mnt -/srv
+PrivateIPC=yes
+
+[Install]
+WantedBy=multi-user.target

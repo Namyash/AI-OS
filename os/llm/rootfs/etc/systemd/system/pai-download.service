@@ -1,0 +1,99 @@
+# Fetches AI models from huggingface.co (model_runtime/downloads), when a person has allowed it. Design and reasons:
+# docs/architecture/LOCAL_AI_DESIGN.md.
+#
+# It is the only part of the system that reaches the internet, so it is an account of its own that has nothing worth sending: it can
+# read and change two folders, the one in which a download waits for the model store, and the one with the note of how far it is.
+# The firewall lets it out for exactly as long as this service runs. systemd itself opens the gate and shuts it, so that neither a
+# mistake in the program nor its end in the middle of something can leave it open.
+#
+# pai-lint: network-justified: this service is there to fetch files from the internet. It gets the two kinds of internet socket and not even the local kind (AF_UNIX), so it cannot talk to any other service of this machine. IPAddressDeny= names everything that is not the internet, and IPAddressAllow= the one address of the resolver in this machine. Which account may reach which port, and when, is decided by the firewall (/etc/nftables.conf).
+# pai-lint: waive ExecStartPre: opens the gate in the firewall, which only root can. It is one fixed command that puts two ports into one set, and nothing of a request gets into it. The service itself has no right to do it, so it cannot open the gate or keep it open.
+# pai-lint: waive ExecStopPost: shuts the gate again, which only root can. It is one fixed command that empties the same set.
+[Unit]
+Description=Private AI OS model download
+Requires=pai-download.socket
+# The gate is a part of the firewall, so that has to be there first. If it is not, the command below fails, and nothing starts.
+After=pai-download.socket nftables.service systemd-resolved.service local-fs.target systemd-tmpfiles-setup.service
+# Shuts the gate once more after every end that was not an orderly one, from outside of this service: whoever kills all of it also kills
+# the command below that shuts the gate. "After=" as well, so that it is done before the next start opens the gate again.
+OnFailure=pai-download-shut.service
+After=pai-download-shut.service
+
+[Service]
+Type=exec
+User=pai-download
+Group=pai-download
+WorkingDirectory=/opt/pai
+# The gate. "+": with the rights of root, and outside of everything below. In one step the set is emptied and filled, so that the time
+# begins anew. After a day the kernel takes the ports out by itself: the last lock, should ever nobody be left to shut the gate.
+ExecStartPre=+/usr/sbin/nft "flush set inet pai_filter download_gate; add element inet pai_filter download_gate { 53 timeout 25h, 443 timeout 25h }"
+# -s: no per-user site directory. The account it answers is named here; the connection's own owner and mode (pai-download.socket)
+# are what keep every other account out, this is the second check, made on the kernel's report of who is calling.
+ExecStart=/usr/bin/python3 -s -m model_runtime.downloads --allow-user pai
+# systemd runs this whenever the service has ended and none of its processes is left: by itself, by a stop, a crash or a kill, because
+# one of the times below was up, and also when it did not even get to start.
+ExecStopPost=+/usr/sbin/nft "flush set inet pai_filter download_gate"
+Environment=PYTHONDONTWRITEBYTECODE=1
+SyslogIdentifier=pai-download
+# No restart: a download goes on when the person says so. The socket stays, and the next request starts it again.
+Restart=no
+# Nothing lasts for ever. The largest models take some hours; what has come in after a day is kept, and it can go on from there.
+RuntimeMaxSec=24h
+TimeoutStartSec=30
+# It needs up to 10 seconds to end a download in an orderly way (STOPPING in model_runtime/downloads/downloader.py).
+TimeoutStopSec=20
+LimitCORE=0
+UMask=0077
+
+# A model has gigabytes. What is written goes through the kernel's memory for files, which counts here: with this limit it cannot push
+# out what the rest of the system needs. And whoever uses the window comes first.
+MemoryMax=512M
+Nice=10
+TasksMax=16
+
+# Sandbox: what every service of the image has (tests/security/test_systemd_units.py) ...
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=disconnected
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+ProcSubset=pid
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+SystemCallErrorNumber=EPERM
+
+# ... and what it can do without, as pai-models.service and pai-llm.service do, with the reasons there: calls that are known from attacks
+# on the kernel or leave something behind, and whatever belongs to the other services. /run, where their connections lie, and /var, where
+# their data lies, are empty for it but for its own two folders. Its own connection it gets from systemd, already open.
+SystemCallFilter=~memfd_create @keyring io_uring_setup io_uring_enter io_uring_register userfaultfd
+TemporaryFileSystem=/run:ro,noexec /var:ro,noexec
+BindPaths=/var/lib/pai-downloads /var/lib/pai-download-state
+InaccessiblePaths=/dev/shm /dev/mqueue -/dev/hugepages -/media -/mnt -/srv
+PrivateIPC=yes
+
+# The network. Without AF_UNIX it cannot open a connection to another service, not even to one that has only a name and no path.
+RestrictAddressFamilies=AF_INET AF_INET6
+# The same line that the firewall draws, held a second time by systemd for this service alone, should there ever be a mistake in one of the
+# two: not this machine, not the home network, nothing else that is not the internet (of IPv6 that is only 2000::/3). What is allowed
+# comes first: the resolver of this machine, which looks up names.
+IPAddressAllow=127.0.0.53
+IPAddressDeny=localhost link-local multicast
+IPAddressDeny=0.0.0.0/8 10.0.0.0/8 100.64.0.0/10 172.16.0.0/12 192.0.0.0/24 192.168.0.0/16 198.18.0.0/15 224.0.0.0/3
+IPAddressDeny=::/3 4000::/2 8000::/1
+# Where to ask for names. The image has an empty /etc/resolv.conf, so the service brings its own, which names the resolver.
+BindReadOnlyPaths=/usr/lib/pai/download-resolv.conf:/etc/resolv.conf

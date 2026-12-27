@@ -1,8 +1,9 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useRef, useState } from 'react';
 import type { ApiClient } from '../services/api-client';
 import { ApiError } from '../services/api-error';
 import { fetchInstallState, type InstallState } from '../services/install';
 import { retryDelayMs } from './useBackendHealth';
+import { useRepeated } from './useRepeated';
 
 /** Delay between progress checks while an installation is running. */
 export const INSTALL_POLL_INTERVAL_MS = 1_000;
@@ -49,32 +50,25 @@ export function useInstaller(
   }: InstallerOptions = {},
 ): InstallerView {
   const [view, setView] = useState<Internal>({ status: 'checking' });
-  const checkNow = useRef<() => Promise<void>>(() => Promise.resolve());
+  const failures = useRef(0);
 
-  useEffect(() => {
-    const lifetime = new AbortController();
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    let failures = 0;
-
-    const check = async (): Promise<void> => {
-      clearTimeout(timer);
+  const ask = useCallback(
+    async (signal: AbortSignal): Promise<number | null> => {
       try {
-        const reply = await fetchInstallState(client, lifetime.signal);
-        if (lifetime.signal.aborted) {
-          return;
+        const reply = await fetchInstallState(client, signal);
+        if (signal.aborted) {
+          return null;
         }
-        failures = 0;
+        failures.current = 0;
         if (!reply.available) {
           setView({ status: 'unavailable' });
-          return;
+          return null;
         }
         setView({ status: 'ready', state: reply, contact: 'ok' });
-        if (reply.phase === 'running') {
-          timer = setTimeout(check, pollIntervalMs);
-        }
+        return reply.phase === 'running' ? pollIntervalMs : null;
       } catch (error) {
-        if (lifetime.signal.aborted || (error instanceof ApiError && error.kind === 'aborted')) {
-          return;
+        if (signal.aborted || (error instanceof ApiError && error.kind === 'aborted')) {
+          return null;
         }
         const signedOut = error instanceof ApiError && error.kind === 'unauthorized';
         setView((previous) => {
@@ -83,20 +77,13 @@ export function useInstaller(
           }
           return signedOut ? { status: 'unavailable' } : previous;
         });
-        failures = signedOut ? 0 : failures + 1;
-        timer = setTimeout(check, signedOut ? retryMaxMs : retryDelayMs(failures, retryBaseMs, retryMaxMs));
+        failures.current = signedOut ? 0 : failures.current + 1;
+        return signedOut ? retryMaxMs : retryDelayMs(failures.current, retryBaseMs, retryMaxMs);
       }
-    };
+    },
+    [client, pollIntervalMs, retryBaseMs, retryMaxMs],
+  );
+  const refresh = useRepeated(ask);
 
-    checkNow.current = check;
-    void check();
-    return () => {
-      lifetime.abort();
-      clearTimeout(timer);
-      checkNow.current = () => Promise.resolve();
-    };
-  }, [client, pollIntervalMs, retryBaseMs, retryMaxMs]);
-
-  const refresh = useCallback(() => checkNow.current(), []);
   return view.status === 'ready' ? { ...view, refresh } : view;
 }

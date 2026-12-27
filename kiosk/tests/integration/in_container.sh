@@ -36,7 +36,8 @@ if dpkg -s chromium-sandbox >/dev/null 2>&1; then fail "the setuid sandbox helpe
 
 # --- 2. the image's accounts, code, policy ---------------------------------------------------------------------------
 systemd-sysusers "$REPO/os/systemd/rootfs/usr/lib/sysusers.d/pai.conf" >/dev/null 2>&1
-bash "$REPO/os/build/assemble-config.sh" "$REPO/os" "$REPO/backend" "$REPO/kiosk" "$REPO/installer" "$DIST" /tmp/config >/dev/null
+mkdir /tmp/llama && touch /tmp/llama/llama-server # the kiosk does not need the model engine; the image must not lack it
+bash "$REPO/os/build/assemble-config.sh" "$REPO/os" "$REPO" "$DIST" /tmp/llama /tmp/config >/dev/null
 cp -a /tmp/config/includes.chroot/opt/pai /opt/pai
 mkdir -p /etc/chromium
 cp -a /tmp/config/includes.chroot/etc/chromium/. /etc/chromium/

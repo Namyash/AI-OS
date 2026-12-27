@@ -20,6 +20,7 @@ from tests.end_to_end.container_install import (
     NO_UEFI_EXIT_STATUS,
     Firmware,
     create_sparse_disk,
+    disc_drive_options,
     disk_boot_command,
     find_uefi_firmware,
     install_command,
@@ -27,7 +28,6 @@ from tests.end_to_end.container_install import (
     make_media,
     medium_boot_command,
     parse_firmware_descriptor,
-    plan_drive_options,
     plan_medium_command,
     prepare_firmware,
     read_plan,
@@ -96,13 +96,13 @@ def test_the_install_boot_attaches_the_iso_the_plan_medium_and_the_target_in_tha
     drives = option_values(command, "-drive")
     assert len(drives) == 3
     assert drives[0].startswith("file=/iso/boot.iso,") and "media=cdrom" in drives[0] and "readonly=on" in drives[0]
-    assert drives[1] == plan_drive_options(container_install.PLAN_IMAGE)[1]
+    assert drives[1] == disc_drive_options(container_install.PLAN_IMAGE)[1]
     assert drives[2] == target_drive_options(container_install.TARGET_IMAGE)[1]
     assert target_drive_options(container_install.TARGET_IMAGE)[3] in option_values(command, "-device")
 
 
 def test_the_plan_medium_is_a_read_only_cdrom() -> None:
-    (drive,) = plan_drive_options(Path("/disks/plan.iso"))[1:]
+    (drive,) = disc_drive_options(Path("/disks/plan.iso"))[1:]
     assert drive == "file=/disks/plan.iso,media=cdrom,readonly=on,format=raw"
 
 

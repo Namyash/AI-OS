@@ -217,10 +217,10 @@ def screen_problems(label: str, output: str, **overrides: bool) -> list[str]:
 @pytest.mark.parametrize("label", SCREEN_RUNS)
 def test_a_run_that_reached_its_last_page_is_a_pass_and_another_runs_end_is_not(label: str) -> None:
     assert screen_problems(label, "ok") == []
-    (other,) = [name for name in SCREEN_RUNS if name != label]
-    assert screen_problems(label, f"[pai-e2e] {other}: done\n") == [
-        f"the driver did not report that {SCREEN_RUNS[label]}"
-    ]
+    for other in set(SCREEN_RUNS) - {label}:
+        assert screen_problems(label, f"[pai-e2e] {other}: done\n") == [
+            f"the driver did not report that {SCREEN_RUNS[label]}"
+        ]
 
 
 @pytest.mark.parametrize("label", SCREEN_RUNS)

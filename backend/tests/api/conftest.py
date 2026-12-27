@@ -13,20 +13,12 @@ from fastapi.testclient import TestClient
 from backend.api.app import create_app
 from backend.core.config import Settings, load_settings
 from backend.tests.api.support import PORT, client_for
+from backend.tests.settings_support import settings_environment
 
 
 @pytest.fixture
 def settings(tmp_path: Path) -> Settings:
-    return load_settings(
-        {
-            "PAI_PORT": str(PORT),
-            "PAI_DATA_DIR": str(tmp_path / "state"),
-            "PAI_TOKEN_FILE": str(tmp_path / "runtime" / "token"),
-            "PAI_ENDPOINT_FILE": str(tmp_path / "runtime" / "endpoint"),
-            "PAI_STATIC_DIR": str(tmp_path / "ui"),  # not created: the API tests run without a UI unless one is made
-            "PAI_INSTALL_SOCKET": str(tmp_path / "runtime" / "install.sock"),  # nothing listens: no installer
-        }
-    )
+    return load_settings(settings_environment(tmp_path, PAI_PORT=str(PORT)))
 
 
 @pytest.fixture

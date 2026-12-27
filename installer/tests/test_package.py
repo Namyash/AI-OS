@@ -1,4 +1,5 @@
-"""Structure of the package: standard library only, no backend or kiosk, no shell, a timeout on every command."""
+"""Structure of the package: standard library and the shared part of all helpers only, no shell, a timeout on every
+command."""
 
 from __future__ import annotations
 
@@ -37,7 +38,8 @@ def test_the_installer_does_not_import_the_backend_or_the_kiosk() -> None:
 
 
 def test_the_installer_needs_nothing_but_the_python_standard_library() -> None:
-    assert imported_top_level_modules() - {"installer"} <= set(sys.stdlib_module_names)
+    ours = {"installer", "helper_service"}  # the second is held to the same rule: tests/security/test_layering.py
+    assert imported_top_level_modules() - ours <= set(sys.stdlib_module_names)
 
 
 def test_no_module_starts_a_shell_or_runs_a_command_outside_the_runner() -> None:

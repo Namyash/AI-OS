@@ -8,10 +8,9 @@
 set -euo pipefail
 
 SRC=/src/os
-BACKEND_SRC=/src/backend # mounted read-only by build-iso.sh, like os/
-KIOSK_SRC=/src/kiosk
-INSTALLER_SRC=/src/installer
+CODE_SRC=/src # the Python packages, mounted read-only by build-iso.sh, like os/
 FRONTEND_SRC=/src/frontend
+LLAMA=/engine # compiled in a stage of the builder's Dockerfile
 WORK=/work/live
 OUT=/out
 
@@ -52,9 +51,9 @@ lb config noauto \
 FRONTEND_DIST=$(mktemp -d)
 bash "$SRC/build/build-frontend.sh" "$FRONTEND_SRC" "$FRONTEND_DIST"
 
-# Package lists, overlays and hooks of every component under os/, and the code under /opt/pai (the backend, the kiosk
-# launcher, the installer engine, the built UI): see assemble-config.sh.
-bash "$SRC/build/assemble-config.sh" "$SRC" "$BACKEND_SRC" "$KIOSK_SRC" "$INSTALLER_SRC" "$FRONTEND_DIST" config
+# Package lists, overlays and hooks of every component under os/, the code under /opt/pai (our Python packages, the built
+# UI) and the engine for AI models: see assemble-config.sh.
+bash "$SRC/build/assemble-config.sh" "$SRC" "$CODE_SRC" "$FRONTEND_DIST" "$LLAMA" config
 
 lb build
 

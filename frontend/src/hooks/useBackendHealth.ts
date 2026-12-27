@@ -1,7 +1,8 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useRef, useState } from 'react';
 import type { ApiClient } from '../services/api-client';
 import { ApiError } from '../services/api-error';
 import { fetchHealth, type HealthResponse } from '../services/health';
+import { useRepeated } from './useRepeated';
 
 /** Delay between health checks while the backend is connected. */
 export const HEALTH_POLL_INTERVAL_MS = 15_000;
@@ -61,58 +62,45 @@ export function useBackendHealth(
   }: BackendHealthOptions = {},
 ): BackendHealth {
   const [health, setHealth] = useState<BackendHealth>({ status: 'connecting' });
+  const failures = useRef(0);
 
-  useEffect(() => {
-    const lifetime = new AbortController();
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    let failures = 0;
+  const ask = useCallback(
+    async (signal: AbortSignal): Promise<number | null> => {
+      const retryLater = (cause: UnreachableCause, httpStatus: number | null): number => {
+        failures.current += 1;
+        setHealth({ status: 'unreachable', cause, httpStatus });
+        return retryDelayMs(failures.current, retryBaseMs, retryMaxMs);
+      };
 
-    const retryLater = (cause: UnreachableCause, httpStatus: number | null): void => {
-      failures += 1;
-      setHealth({ status: 'unreachable', cause, httpStatus });
-      timer = setTimeout(check, retryDelayMs(failures, retryBaseMs, retryMaxMs));
-    };
-
-    const check = async (): Promise<void> => {
       try {
-        const reply = await fetchHealth(client, lifetime.signal);
-        if (lifetime.signal.aborted) {
-          return;
+        const reply = await fetchHealth(client, signal);
+        if (signal.aborted) {
+          return null;
         }
-        failures = 0;
+        failures.current = 0;
         setHealth({ status: 'connected', health: reply });
-        timer = setTimeout(check, pollIntervalMs);
+        return pollIntervalMs;
       } catch (error) {
-        if (lifetime.signal.aborted) {
-          return;
+        if (signal.aborted) {
+          return null;
         }
         if (!(error instanceof ApiError)) {
-          // The client reports every request failure as an ApiError, so this is a bug or an unusable page. Throwing
-          // here would be an unhandled rejection inside a timer: no state update and no retry, leaving the bar on a
-          // stale state on a kiosk with no console. Show it, log it, and keep checking.
+          // The client reports every request failure as an ApiError, so this is a bug or an unusable page. Throwing here
+          // would end the checks and leave the bar on a stale state on a kiosk with no console. Show it, log it, go on.
           console.error('The backend health check failed unexpectedly.', error);
-          retryLater('unexpected', null);
-          return;
+          return retryLater('unexpected', null);
         }
         if (error.kind === 'unauthorized') {
-          failures = 0; // the backend did answer
+          failures.current = 0; // the backend did answer
           setHealth({ status: 'unauthorized' });
-          timer = setTimeout(check, retryMaxMs);
-          return;
+          return retryMaxMs;
         }
-        if (error.kind === 'aborted') {
-          return;
-        }
-        retryLater(error.kind, error.status);
+        return error.kind === 'aborted' ? null : retryLater(error.kind, error.status);
       }
-    };
-
-    void check();
-    return () => {
-      lifetime.abort();
-      clearTimeout(timer);
-    };
-  }, [client, pollIntervalMs, retryBaseMs, retryMaxMs]);
+    },
+    [client, pollIntervalMs, retryBaseMs, retryMaxMs],
+  );
+  useRepeated(ask);
 
   return health;
 }

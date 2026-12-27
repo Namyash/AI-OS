@@ -147,7 +147,7 @@ describe('the install calls', () => {
       (error: unknown) => error,
     )) as ApiError;
 
-    expect(failure.detail?.length).toBeLessThanOrEqual(203);
+    expect(failure.detail?.length).toBeLessThanOrEqual(303);
   });
 
   it('rejects a reply of the wrong shape instead of passing it on', async () => {

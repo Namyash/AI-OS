@@ -3,6 +3,7 @@ Type=ether
 
 [Network]
 DHCP=yes
-# Name resolution is configured by the network-policy service; no DNS is used until the user allows it.
+# The network also says which name servers it has, and the resolver hears of them here. It can only ask them while a model is
+# being fetched (the gate in /etc/nftables.conf).
 LLMNR=no
 MulticastDNS=no

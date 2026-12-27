@@ -1,8 +1,8 @@
 import { useId } from 'react';
-import { StepLayout, type StepPosition } from './StepLayout';
+import { PageLayout, type PagePosition } from '../../components/PageLayout';
 
 interface PassphraseStepProps {
-  position: StepPosition;
+  position: PagePosition;
   passphrase: string;
   repeat: string;
   minLength: number;
@@ -45,7 +45,7 @@ export function PassphraseStep(props: PassphraseStepProps) {
   };
 
   return (
-    <StepLayout
+    <PageLayout
       title="Choose the passphrase"
       icon="lock"
       position={position}
@@ -61,7 +61,7 @@ export function PassphraseStep(props: PassphraseStepProps) {
         </>
       }
     >
-      <p className="step__intro">
+      <p className="page__intro">
         You will type it every time the computer starts. If it is forgotten, only the recovery key (shown at the end)
         can unlock the disk.
       </p>
@@ -98,6 +98,6 @@ export function PassphraseStep(props: PassphraseStepProps) {
           ? `At least ${minLength} characters.`
           : (problem ?? 'The two entries match.')}
       </p>
-    </StepLayout>
+    </PageLayout>
   );
 }

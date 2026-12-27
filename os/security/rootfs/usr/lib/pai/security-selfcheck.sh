@@ -62,6 +62,12 @@ DETAIL_LIMIT=4000
 # ruleset, so weakening the file and the running firewall together still fails.
 REQUIRED_DROP_HOOKS=(input forward output)
 
+# The one gate in the firewall: a set that lets the service out that fetches AI models, and that has to be empty while that service
+# does not run (os/llm, docs/architecture/LOCAL_AI_DESIGN.md). tests/end_to_end/test_selfcheck_wiring.py keeps both names equal to
+# those of the unit and of nftables.conf.
+DOWNLOAD_UNIT=pai-download.service
+DOWNLOAD_GATE=inet/pai_filter/download_gate
+
 # Units that must be active when the check runs.
 REQUIRED_ACTIVE_UNITS=(nftables.service systemd-networkd.service)
 
@@ -86,6 +92,13 @@ BACKEND_READY_TIMEOUT=${PAI_SELFCHECK_READY_TIMEOUT:-120}
 # (whole seconds).
 KIOSK_UNIT=pai-kiosk.service
 KIOSK_READY_TIMEOUT=${PAI_SELFCHECK_KIOSK_TIMEOUT:-600}
+
+# The service that runs AI models (os/llm, docs/architecture/LOCAL_AI_DESIGN.md) and the connection it answers on, the
+# --host of its unit; tests/end_to_end/test_selfcheck_wiring.py keeps the two equal. The engine is ready within a second;
+# under emulation, while the kiosk starts too, it takes longer. Test-only override: PAI_SELFCHECK_LLM_TIMEOUT (whole seconds).
+LLM_UNIT=pai-llm.service
+LLM_SOCKET="$ROOT/run/pai-llm/engine.sock"
+LLM_READY_TIMEOUT=${PAI_SELFCHECK_LLM_TIMEOUT:-120}
 
 # What the readiness file's status line starts with when the page is talking to the backend: the label of the
 # frontend's status bar (frontend/src/components/StatusBar.tsx). kiosk/readiness.py carries no machine-readable
@@ -174,22 +187,26 @@ AUTOLOGIN_UNIT_DIRS=(
 
 # ---- Embedded parsers (python3 ships in the image) ----------------------------------------------------------------
 
-# stdin: `nft -j list ruleset`; argv: <nftables.conf> <hook>...: the hooks that must have a default-drop filter chain.
+# stdin: `nft -j list ruleset`; argv: <nftables.conf> <gate> <unit> <states> <hook>...: the set that is a gate, the unit it
+# may be open for, what systemd said about that unit (one word or more), and the hooks that must have a default-drop filter chain.
 # Fails unless (1) every filter base chain on those hooks has policy drop and each hook has one, (2) no such chain
 # accepts packets unconditionally (a catch-all `accept` rule, also reached through an unconditional jump or goto,
-# turns policy drop into accept-everything), and (3) every base chain declared in the shipped nftables.conf is loaded
-# with the hook, type and policy it was declared with.
+# turns policy drop into accept-everything), (3) every base chain declared in the shipped nftables.conf is loaded
+# with the hook, type and policy it was declared with, and (4) the gate is loaded when it is declared, and is empty unless the unit
+# runs, is starting or is ending.
 PY_NFT_POLICY=$(cat <<'PY'
 import json
 import re
 import sys
 
-conf_path, required = sys.argv[1], sys.argv[2:]
+conf_path, gate, gate_unit, states, required = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4].split(), sys.argv[5:]
+RUNNING = {"active", "activating", "deactivating", "reloading", "refreshing"}
 CONDITIONS = {"match", "limit", "quota"}  # statements that make a rule apply to some packets only
 TERMINAL = {"accept", "drop", "reject", "goto", "return"}  # nothing after an unconditional one is reached
 DECLARATIONS = re.compile(
     r"\btable\s+(?P<family>\w+)\s+(?P<table>[\w.-]+)\s*\{"
     r"|\bchain\s+(?P<chain>[\w.-]+)\s*\{"
+    r"|\bset\s+(?P<set>[\w.-]+)\s*\{"
     r"|\btype\s+(?P<type>\w+)\s+hook\s+(?P<hook>\w+)\b[^;{}]*;(?:\s*policy\s+(?P<policy>\w+)\s*;)?"
 )
 
@@ -198,19 +215,22 @@ def label(key):
     return "/".join(str(part) for part in key)
 
 
-def configured_base_chains(path):
-    """(family, table, chain) -> (type, hook, policy) for every base chain the configuration file declares."""
+def read_configuration(path):
+    """What the configuration file declares: (family, table, chain) -> (type, hook, policy) for every base chain, and the
+    names of the sets."""
     with open(path, encoding="utf-8") as handle:
         text = re.sub(r"#[^\n]*", "", handle.read())
-    declared, family, table, name = {}, None, None, None
+    declared, declared_sets, family, table, name = {}, set(), None, None, None
     for match in DECLARATIONS.finditer(text):
         if match["table"]:
             family, table = match["family"], match["table"]
         elif match["chain"]:
             name = match["chain"]
+        elif match["set"]:
+            declared_sets.add(label((family, table, match["set"])))
         else:  # a base chain without a policy statement defaults to accept
             declared[(family, table, name)] = (match["type"], match["hook"], match["policy"] or "accept")
-    return declared
+    return declared, declared_sets
 
 
 try:
@@ -219,7 +239,7 @@ except ValueError as error:
     print(f"nft output is not valid JSON: {error}")
     sys.exit(1)
 try:
-    configured = configured_base_chains(conf_path)
+    configured, configured_sets = read_configuration(conf_path)
 except OSError as error:
     print(f"cannot read {conf_path}: {error.strerror}")
     sys.exit(1)
@@ -227,11 +247,14 @@ if not configured:
     print(f"no base chain declared in {conf_path}, so there is nothing to verify")
     sys.exit(1)
 
-chains, rules = {}, {}
+chains, rules, sets = {}, {}, {}
 for item in ruleset.get("nftables", []):
     if "chain" in item:
         live = item["chain"]
         chains[(live.get("family"), live.get("table"), live.get("name"))] = live
+    elif "set" in item:
+        live = item["set"]
+        sets[label((live.get("family"), live.get("table"), live.get("name")))] = live.get("elem", [])
     elif "rule" in item:
         rule = item["rule"]
         rules.setdefault((rule.get("family"), rule.get("table"), rule.get("chain")), []).append(rule.get("expr", []))
@@ -281,7 +304,15 @@ for key, (kind, hook, policy) in configured.items():
             f"live {live.get('type')} hook {live.get('hook')} policy {live.get('policy')}"
         )
 
+if gate in configured_sets and gate not in sets:
+    mismatches.append(f"the set {gate} is configured but not loaded")
+# An element with a time limit is printed as {"elem": {"val": 443, ...}}, any other as the value itself.
+through = [str(e["elem"].get("val") if isinstance(e, dict) and "elem" in e else e) for e in sets.get(gate, [])]
+left_open = bool(through) and not RUNNING & set(states)
+
 missing = [hook for hook, count in counts.items() if count == 0]
+if left_open:
+    print(f"the gate {gate} stands open ({', '.join(through)}) although {gate_unit} is {' and '.join(states) or 'unknown'}")
 if missing:
     print("no filter base chain on hook: " + ", ".join(missing))
 if not_drop:
@@ -290,11 +321,12 @@ if open_chains:
     print("unconditional accept in: " + "; ".join(open_chains))
 if mismatches:
     print("live ruleset differs from " + conf_path + ": " + "; ".join(mismatches))
-if missing or not_drop or open_chains or mismatches:
+if missing or not_drop or open_chains or mismatches or left_open:
     sys.exit(1)
 summary = ", ".join(f"{hook}={count}" for hook, count in counts.items())
 loaded = f"{len(configured)} configured base chains loaded as declared"
-print(f"filter base chains with policy drop: {summary}; no unconditional accept; {loaded}")
+gate_now = f"; the gate for downloads is {'open for the one that is running' if through else 'shut'}" if gate in sets else ""
+print(f"filter base chains with policy drop: {summary}; no unconditional accept; {loaded}{gate_now}")
 PY
 )
 
@@ -534,6 +566,79 @@ else:
         report("health", True, f"authenticated GET /health returned 200: schema {health['schema_version']}, version {version}")
     else:
         report("health", False, "authenticated GET /health returned 200 without the documented body (status ok, schema_version, version)")
+PY
+)
+
+# The checks of the engine for AI models: asks it over its connection, and looks at the network its process lives in.
+# Arguments: the socket, /proc, the pid of the unit's main process, and how many seconds the engine may still need. It needs
+# nothing of the application's code.
+PY_LLM_PROBE=$(cat <<'PY'
+import http.client
+import json
+import os
+import socket
+import sys
+import time
+
+socket_path, proc_dir, pid, wait = sys.argv[1], sys.argv[2], sys.argv[3], float(sys.argv[4])
+
+
+def report(fact, ok, detail):
+    print(f"{fact}|{'PASS' if ok else 'FAIL'}|{' '.join(str(detail).split())}", flush=True)
+
+
+class Engine(http.client.HTTPConnection):
+    def connect(self):
+        self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.sock.settimeout(self.timeout)
+        self.sock.connect(socket_path)
+
+
+def ask(path):
+    """(status, the JSON it answered). OSError, HTTPException or ValueError when that is not what came back."""
+    connection = Engine("engine", timeout=10)
+    try:
+        connection.request("GET", path)
+        reply = connection.getresponse()
+        return reply.status, json.loads(reply.read(1_000_000))
+    finally:
+        connection.close()
+
+
+deadline = time.monotonic() + wait
+while True:
+    try:
+        status, health = ask("/health")
+        problem = "" if status == 200 and health == {"status": "ok"} else f"GET /health returned {status}: {str(health)[:120]}"
+    except (OSError, http.client.HTTPException, ValueError) as error:
+        problem = f"no usable answer on {socket_path}: {type(error).__name__}: {error}"
+    if not problem or time.monotonic() >= deadline:
+        break
+    time.sleep(1)
+if problem:
+    report("answers", False, problem)
+else:
+    try:
+        status, listed = ask("/models")
+        report("answers", True, f"answers on {socket_path}; models: {len(listed['data'])}")
+    except (OSError, http.client.HTTPException, ValueError, LookupError, TypeError) as error:
+        report("answers", False, f"GET /models gave no list of models: {type(error).__name__}: {error}")
+
+# Both halves are needed: a machine without a network card shows nothing but lo in the network of the whole system too.
+try:
+    shared = os.readlink(f"{proc_dir}/{pid}/ns/net") == os.readlink(f"{proc_dir}/self/ns/net")
+    with open(f"{proc_dir}/{pid}/net/dev", encoding="ascii") as table:
+        names = [line.partition(":")[0].strip() for line in table.readlines()[2:]]
+except OSError as error:
+    report("network", False, f"cannot look at the network of pid {pid}: {error}")
+else:
+    others = [name for name in names if name != "lo"]
+    if shared:
+        report("network", False, f"pid {pid} is in the network of the whole system, not in one of its own")
+    elif others:
+        report("network", False, f"the network of pid {pid} has more than lo in it: {', '.join(others)}")
+    else:
+        report("network", True, f"pid {pid} is in a network of its own with nothing but lo in it")
 PY
 )
 
@@ -820,12 +925,17 @@ check_live_root() {
 }
 
 check_nft_default_drop() {
-    local ruleset
+    local ruleset before after
+    # systemd is asked before and after, because a download may begin or end in this very moment. Its service lives for some
+    # seconds at least, so when the gate was open for it, one of the two answers says that it was there.
+    before=$(systemctl is-active -- "$DOWNLOAD_UNIT" 2>/dev/null) || true
     if ! ruleset=$(nft -j list ruleset 2>&1); then
         echo "nft -j list ruleset failed: $ruleset"
         return 1
     fi
-    python3 -c "$PY_NFT_POLICY" "$NFT_CONF" "${REQUIRED_DROP_HOOKS[@]}" <<<"$ruleset" 2>&1
+    after=$(systemctl is-active -- "$DOWNLOAD_UNIT" 2>/dev/null) || true
+    python3 -c "$PY_NFT_POLICY" "$NFT_CONF" "$DOWNLOAD_GATE" "$DOWNLOAD_UNIT" "$before $after" \
+        "${REQUIRED_DROP_HOOKS[@]}" <<<"$ruleset" 2>&1
 }
 
 # load_config_lines <dir>: fills CONFIG_LINES with every line of <dir>/*.conf, files in sorted order. Prints the
@@ -1010,19 +1120,24 @@ check_units_active() {
 # ---- The services the self-check waits for -------------------------------------------------------------------------
 
 # What the checks of a service share, gathered once before any check runs (a check runs in a subshell and cannot hand
-# anything on). Filled by wait_for_unit and the probe of that service; <PREFIX> is BACKEND or KIOSK. They are read and
-# written through namerefs (local -n) in wait_for_unit, unit_problem and probe_fact, which ShellCheck cannot follow, so
-# it reports them (SC2034) here and in the functions that fill them.
+# anything on). Filled by wait_for_unit and the probe of that service; <PREFIX> is BACKEND, KIOSK or LLM. They are read
+# and written through namerefs (local -n) in wait_for_unit, unit_problem and probe_fact, which ShellCheck cannot follow,
+# so it reports them (SC2034) here and in the functions that fill them.
 # shellcheck disable=SC2034
 BACKEND_LOAD_STATE="" BACKEND_STATE="" BACKEND_USER="" BACKEND_MAIN_PID="" BACKEND_ENVIRONMENT="" BACKEND_ENVIRONMENT_FILES=""
 # shellcheck disable=SC2034
 KIOSK_LOAD_STATE="" KIOSK_STATE="" KIOSK_USER="" KIOSK_MAIN_PID="" KIOSK_ENVIRONMENT="" KIOSK_ENVIRONMENT_FILES=""
+# shellcheck disable=SC2034
+LLM_LOAD_STATE="" LLM_STATE="" LLM_USER="" LLM_MAIN_PID="" LLM_ENVIRONMENT="" LLM_ENVIRONMENT_FILES=""
 BACKEND_NOTE="" # why the backend cannot be examined, when it cannot
 KIOSK_NOTE=""   # the same for the kiosk
+LLM_NOTE=""     # and for the service that runs AI models
 declare -A BACKEND_FACT=() # fact -> "PASS|<detail>" or "FAIL|<detail>", reported by PY_BACKEND_PROBE
 declare -A KIOSK_FACT=()   # the same, reported by PY_KIOSK_PROBE
+declare -A LLM_FACT=()     # the same, reported by PY_LLM_PROBE
 BACKEND_PROBE_ERROR=""
 KIOSK_PROBE_ERROR=""
+LLM_PROBE_ERROR=""
 
 # whole_seconds <value>: succeeds when the value is a plain number of seconds. Validated before it is used in
 # arithmetic: bash evaluates a word there as an expression (a name is read as a variable, and under set -u an unset
@@ -1213,6 +1328,27 @@ read_unit_process() {
     done
 }
 
+# crash_of <exit status> <output>: what to say about a probe that did not get to its end. One that was killed has printed
+# nothing, so its exit status is all there is (137: killed, for example because memory ran out).
+crash_of() { echo "the probe crashed (exit status $1): ${2##*$'\n'}"; }
+
+# service_is_unprivileged <why it cannot be examined, if so> <unit> <account> <pid>: the main process runs as the account
+# the unit names (never root), holds no capability, and cannot gain privileges.
+service_is_unprivileged() {
+    if [ -n "$1" ]; then
+        echo "$1"
+        return 1
+    fi
+    read_unit_process "$2" "$3" "$4" || return 1
+    [[ $PROCESS_CAPS =~ ^0+$ ]] || PROCESS_PROBLEMS+=("effective capabilities are ${PROCESS_CAPS:-unknown}, not none")
+    [ "$PROCESS_NO_NEW_PRIVS" = 1 ] || PROCESS_PROBLEMS+=("NoNewPrivs is ${PROCESS_NO_NEW_PRIVS:-unknown}, not 1")
+    if [ "${#PROCESS_PROBLEMS[@]}" -gt 0 ]; then
+        join_details "pid $4 of $2: ${PROCESS_PROBLEMS[0]}" "${PROCESS_PROBLEMS[@]:1}"
+        return 1
+    fi
+    echo "pid $4 runs as $3 (uid $PROCESS_UID) with no capabilities and no_new_privs"
+}
+
 # ---- The backend --------------------------------------------------------------------------------------------------
 
 # probe_backend: waits (at most BACKEND_READY_TIMEOUT seconds) for the unit to become active, then has one python3
@@ -1231,10 +1367,9 @@ probe_backend() {
     if [ -n "$BACKEND_NOTE" ]; then
         return 0
     fi
-    if ! output=$(python3 -s -B -c "$PY_NET"$'\n'"$PY_UNIT_SETTINGS"$'\n'"$PY_HTTP"$'\n'"$PY_BACKEND_PROBE" \
-        "$APP_DIR" "$BACKEND_ENVIRONMENT" "$PROC_DIR/net" "$(seconds_left "$deadline")" 2>&1); then
-        BACKEND_PROBE_ERROR="the probe crashed: ${output##*$'\n'}"
-    fi
+    output=$(python3 -s -B -c "$PY_NET"$'\n'"$PY_UNIT_SETTINGS"$'\n'"$PY_HTTP"$'\n'"$PY_BACKEND_PROBE" \
+        "$APP_DIR" "$BACKEND_ENVIRONMENT" "$PROC_DIR/net" "$(seconds_left "$deadline")" 2>&1) ||
+        BACKEND_PROBE_ERROR=$(crash_of "$?" "$output")
     while IFS= read -r line; do
         fact=${line%%|*}
         case $fact in
@@ -1253,21 +1388,7 @@ check_backend_active() {
     backend_fact ready
 }
 
-# The main process runs as the account the unit names (never root), holds no capability, and cannot gain privileges.
-check_backend_unprivileged() {
-    if [ -n "$BACKEND_NOTE" ]; then
-        echo "$BACKEND_NOTE"
-        return 1
-    fi
-    read_unit_process "$BACKEND_UNIT" "$BACKEND_USER" "$BACKEND_MAIN_PID" || return 1
-    [[ $PROCESS_CAPS =~ ^0+$ ]] || PROCESS_PROBLEMS+=("effective capabilities are ${PROCESS_CAPS:-unknown}, not none")
-    [ "$PROCESS_NO_NEW_PRIVS" = 1 ] || PROCESS_PROBLEMS+=("NoNewPrivs is ${PROCESS_NO_NEW_PRIVS:-unknown}, not 1")
-    if [ "${#PROCESS_PROBLEMS[@]}" -gt 0 ]; then
-        join_details "pid $BACKEND_MAIN_PID of $BACKEND_UNIT: ${PROCESS_PROBLEMS[0]}" "${PROCESS_PROBLEMS[@]:1}"
-        return 1
-    fi
-    echo "pid $BACKEND_MAIN_PID runs as $BACKEND_USER (uid $PROCESS_UID) with no capabilities and no_new_privs"
-}
+check_backend_unprivileged() { service_is_unprivileged "$BACKEND_NOTE" "$BACKEND_UNIT" "$BACKEND_USER" "$BACKEND_MAIN_PID"; }
 
 check_backend_loopback_only() { backend_fact loopback; }
 check_backend_refuses_anonymous() { backend_fact anonymous; }
@@ -1292,6 +1413,44 @@ check_backend_sandbox_exposure() {
     echo "$BACKEND_UNIT exposure is ${BASH_REMATCH[1]}.${BASH_REMATCH[2]}, within the limit $limit"
 }
 
+# ---- The service that runs AI models --------------------------------------------------------------------------------
+
+# probe_llm: like probe_backend, for the engine: waits (at most LLM_READY_TIMEOUT seconds) for the unit and its answer.
+# shellcheck disable=SC2034 # fills LLM_FACT and LLM_PROBE_ERROR, which probe_fact reads through namerefs
+probe_llm() {
+    local deadline line fact output=""
+    if ! whole_seconds "$LLM_READY_TIMEOUT"; then
+        LLM_NOTE="PAI_SELFCHECK_LLM_TIMEOUT is not a whole number of seconds"
+        return 0
+    fi
+    deadline=$((SECONDS + 10#$LLM_READY_TIMEOUT))
+    wait_for_unit "$LLM_UNIT" "$deadline" LLM
+    LLM_NOTE=$(unit_problem LLM "$LLM_UNIT")
+    if [ -n "$LLM_NOTE" ]; then
+        return 0
+    fi
+    output=$(python3 -s -B -c "$PY_LLM_PROBE" "$LLM_SOCKET" "$PROC_DIR" "$LLM_MAIN_PID" "$(seconds_left "$deadline")" 2>&1) ||
+        LLM_PROBE_ERROR=$(crash_of "$?" "$output")
+    while IFS= read -r line; do
+        fact=${line%%|*}
+        case $fact in
+            answers | network) LLM_FACT[$fact]=${line#*|} ;;
+        esac
+    done <<<"$output"
+}
+
+llm_fact() {
+    if [ -n "$LLM_NOTE" ]; then
+        echo "$LLM_NOTE"
+        return 1
+    fi
+    probe_fact LLM_FACT LLM_PROBE_ERROR "the engine probe" "$1"
+}
+
+check_llm_answers() { llm_fact answers; }
+check_llm_no_network() { llm_fact network; }
+check_llm_unprivileged() { service_is_unprivileged "$LLM_NOTE" "$LLM_UNIT" "$LLM_USER" "$LLM_MAIN_PID"; }
+
 # ---- The kiosk ----------------------------------------------------------------------------------------------------
 
 # unit_main_pid <unit>: the unit's MainPID as systemd reports it now (nothing when it cannot be read).
@@ -1311,10 +1470,9 @@ unit_main_pid() {
 kiosk_look() {
     local line fact output=""
     KIOSK_PROBE_ERROR=""
-    if ! output=$(python3 -s -B -c "$PY_UNIT_SETTINGS"$'\n'"$PY_KIOSK_PROBE" "$APP_DIR" "$KIOSK_ENVIRONMENT" \
-        "$PROC_DIR" "$KIOSK_MAIN_PID" "$KIOSK_BACKEND_CONNECTED_LABEL" "$1" 2>&1); then
-        KIOSK_PROBE_ERROR="the probe crashed: ${output##*$'\n'}"
-    fi
+    output=$(python3 -s -B -c "$PY_UNIT_SETTINGS"$'\n'"$PY_KIOSK_PROBE" "$APP_DIR" "$KIOSK_ENVIRONMENT" \
+        "$PROC_DIR" "$KIOSK_MAIN_PID" "$KIOSK_BACKEND_CONNECTED_LABEL" "$1" 2>&1) ||
+        KIOSK_PROBE_ERROR=$(crash_of "$?" "$output")
     KIOSK_FACT=()
     while IFS= read -r line; do
         fact=${line%%|*}
@@ -1391,7 +1549,7 @@ check_kiosk_ready() { with_diagnostics "$KIOSK_UNIT" kiosk_ready; }
 
 # Neither the bearer token nor any browser session id may be readable in a process's argument list or environment,
 # which every local account can read (/proc/<pid>/cmdline) or, for the environment, anyone with the process's uid.
-# Needs CAP_SYS_PTRACE to read other accounts' /proc/<pid>/environ (the unit has it for this check only). The program
+# Needs CAP_SYS_PTRACE to read other accounts' /proc/<pid>/environ (the unit has it for this check and for llm-no-network). The program
 # reads the token file itself: the token is never passed to it, or to anything else, on a command line or in an
 # environment. It tests candidates against the backend, so it cannot say anything when the backend was not examined.
 check_no_secret_in_process_state() {
@@ -1647,6 +1805,9 @@ CHECKS=(
     backend-sandbox-exposure:check_backend_sandbox_exposure
     kiosk-active:check_kiosk_active
     kiosk-ready:check_kiosk_ready
+    llm-answers:check_llm_answers
+    llm-no-network:check_llm_no_network
+    llm-unprivileged:check_llm_unprivileged
     no-secret-in-process-state:check_no_secret_in_process_state
     no-default-credentials:check_no_default_credentials
 )
@@ -1666,6 +1827,7 @@ trap 'if [ "$finished" -eq 0 ]; then emit RESULT FAIL "self-check aborted before
 
 probe_backend
 probe_kiosk
+probe_llm
 
 run_list=("${CHECKS[@]}")
 if ! is_live_session; then

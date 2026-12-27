@@ -23,7 +23,12 @@ from backend.api.sessions import SESSION_COOKIE_NAME
 from kiosk.config import DEFAULT_BROWSER_TIMEOUT, DEFAULT_HANDOFF_TIMEOUT, DEFAULT_RENDER_TIMEOUT
 from tests.end_to_end import boot_harness, selfcheck_sim
 from tests.end_to_end.container_boot import KERNEL_ARGS
-from tests.end_to_end.selfcheck_output import INSTALLED_ONLY_CHECKS, REQUIRED_CHECKS, parse_selfcheck
+from tests.end_to_end.selfcheck_output import (
+    INSTALLED_ONLY_CHECKS,
+    REQUIRED_CHECKS,
+    parse_selfcheck,
+    required_checks,
+)
 
 SECURITY = Path(__file__).resolve().parents[2] / "os" / "security"
 ROOTFS = SECURITY / "rootfs"
@@ -33,16 +38,18 @@ HOOK = SECURITY / "hooks" / "0100-enable-selfcheck.hook.chroot"
 SYSUSERS = SECURITY.parent / "systemd" / "rootfs" / "usr" / "lib" / "sysusers.d" / "pai.conf"
 BACKEND_UNIT = SECURITY.parent / "systemd" / "rootfs" / "etc" / "systemd" / "system" / "pai-backend.service"
 KIOSK_UNIT = SECURITY.parent / "kiosk" / "rootfs" / "etc" / "systemd" / "system" / "pai-kiosk.service"
+LLM_UNIT = SECURITY.parent / "llm" / "rootfs" / "etc" / "systemd" / "system" / "pai-llm.service"
+HYPERVISOR_CHECKLIST = SECURITY.parents[1] / "docs" / "installation" / "HYPERVISORS.md"
 STATUS_BAR = SECURITY.parents[1] / "frontend" / "src" / "components" / "StatusBar.tsx"
 BACKEND_GROUP = "pai"  # the group of the backend's token file; test_systemd_units ties it to the unit's Group=
-# What the unit may run beyond its two waits: starting python a handful of times under emulation, reading /proc.
+# What the unit may run beyond its waits: starting python a handful of times under emulation, reading /proc.
 UNIT_MARGIN_SECONDS = 60
 # What the guest needs to boot to the point where the unit starts, with room for a slow machine.
 BOOT_MARGIN_SECONDS = 300
 # The capabilities the unit keeps, each for the check named beside it (the unit's own comment says the same).
 SELFCHECK_CAPABILITIES = {
     "CAP_NET_ADMIN": "nft-default-drop lists the live ruleset",
-    "CAP_SYS_PTRACE": "no-secret-in-process-state reads every process's environment",
+    "CAP_SYS_PTRACE": "no-secret-in-process-state reads every environment, llm-no-network the engine's network",
     "CAP_DAC_READ_SEARCH": "no-default-credentials reads /etc/shadow",
 }
 # Files the script reads that the base system provides (the accounts), so the overlay does not ship them.
@@ -101,6 +108,12 @@ def all_script_checks() -> list[tuple[str, str]]:
     return [*script_checks_table(), *script_checks_table("INSTALLED_CHECKS")]
 
 
+def test_the_checklist_a_person_follows_names_the_results_the_script_gives() -> None:
+    live, installed = len(REQUIRED_CHECKS), len(required_checks(installed=True))
+    found = set(re.findall(r"\b\d+/\d+\b", HYPERVISOR_CHECKLIST.read_text(encoding="utf-8")))
+    assert found == {f"{live}/{live}", f"{installed}/{installed}"}
+
+
 def test_no_check_is_listed_twice_in_the_table() -> None:
     names = [name for name, _ in all_script_checks()]
     functions = [function for _, function in all_script_checks()]
@@ -113,6 +126,16 @@ def test_every_table_entry_is_a_name_the_harness_can_read_and_a_function_name() 
         assert re.fullmatch(r"[A-Za-z_]\w*", function), f"{name}: {function!r} is not a function name"
         # The name must survive the parser that reads the console, which accepts only its own name pattern.
         assert [result.name for result in parse_selfcheck(f"PAI-SELFCHECK|{name}|PASS|x")] == [name]
+
+
+def test_the_gate_and_the_unit_it_may_be_open_for_are_those_of_the_firewall_and_of_the_download_service() -> None:
+    family, table, name = selfcheck_sim.DOWNLOAD_GATE.split("/")
+    ruleset = (ROOTFS / "etc" / "nftables.conf").read_text(encoding="utf-8")
+    declared = re.search(rf"\btable {family} {table} \{{.*?\bset {name} \{{", ruleset, re.DOTALL)
+    assert declared is not None, "the script looks at a set that the firewall does not have"
+    unit = (LLM_UNIT.parent / selfcheck_sim.DOWNLOAD_UNIT).read_text(encoding="utf-8")
+    commands = re.findall(r"^Exec(?:StartPre|StopPost)=\+/usr/sbin/nft (.*)$", unit, re.MULTILINE)
+    assert len(commands) == 2 and all(f" {family} {table} {name}" in command for command in commands)
 
 
 def test_every_check_in_the_table_is_a_defined_function() -> None:
@@ -164,11 +187,23 @@ def script_value(name: str) -> str:
 def test_the_script_names_the_units_it_examines_as_their_files_do() -> None:
     assert script_value("BACKEND_UNIT") == BACKEND_UNIT.name
     assert script_value("KIOSK_UNIT") == KIOSK_UNIT.name
+    assert script_value("LLM_UNIT") == LLM_UNIT.name
+
+
+def test_the_script_asks_the_engine_where_its_unit_makes_it_listen() -> None:
+    text = LLM_UNIT.read_text(encoding="utf-8")
+    assert re.search(r"^ +--host (\S+) \\$", text, re.MULTILINE)[1] == script_value("LLM_SOCKET").replace("$ROOT", "")
+
+
+def test_the_account_of_the_self_check_may_connect_to_the_engine() -> None:
+    (user,) = unit_values("User")
+    group = re.search(r"^Group=(\S+)$", LLM_UNIT.read_text(encoding="utf-8"), re.MULTILINE)[1]
+    assert ["m", user, group] in [line.split() for line in SYSUSERS.read_text(encoding="utf-8").splitlines()]
 
 
 def test_the_unit_starts_after_the_services_whose_checks_it_runs() -> None:
     (after,) = unit_values("After")
-    assert {BACKEND_UNIT.name, KIOSK_UNIT.name} <= set(after.split())
+    assert {BACKEND_UNIT.name, KIOSK_UNIT.name, LLM_UNIT.name} <= set(after.split())
 
 
 def default_seconds(variable: str) -> int:
@@ -178,10 +213,11 @@ def default_seconds(variable: str) -> int:
     return int(match[1])
 
 
-def test_the_unit_may_run_longer_than_both_of_the_scripts_waits_together() -> None:
+def test_the_unit_may_run_longer_than_all_of_the_scripts_waits_together() -> None:
     (limit,) = unit_values("TimeoutStartSec")
-    waits = default_seconds("PAI_SELFCHECK_READY_TIMEOUT") + default_seconds("PAI_SELFCHECK_KIOSK_TIMEOUT")
-    assert int(limit) >= waits + UNIT_MARGIN_SECONDS, (
+    waits = set(re.findall(r"\$\{(PAI_SELFCHECK_[A-Z]+_TIMEOUT):-", SCRIPT.read_text(encoding="utf-8")))
+    assert len(waits) == 3
+    assert int(limit) >= sum(map(default_seconds, waits)) + UNIT_MARGIN_SECONDS, (
         "the unit would be killed while the script is still allowed to wait"
     )
 
@@ -218,8 +254,8 @@ def test_the_label_that_means_the_backend_is_connected_is_the_one_the_frontend_s
 
 def test_the_account_the_unit_runs_as_is_defined_without_a_login_and_can_read_the_backend_token() -> None:
     (user,) = unit_values("User")
-    entries = [shlex.split(line) for line in SYSUSERS.read_text(encoding="utf-8").splitlines() if line.strip()]
-    entries = [entry for entry in entries if not entry[0].startswith("#")]
+    lines = SYSUSERS.read_text(encoding="utf-8").splitlines()
+    entries = [shlex.split(line) for line in lines if line.strip() and not line.startswith("#")]
     (definition,) = [entry for entry in entries if entry[:2] == ["u", user]]
     assert definition[-1] == "/usr/sbin/nologin"
     # The check authenticates against the backend, so it needs the token, which the backend's group may read.

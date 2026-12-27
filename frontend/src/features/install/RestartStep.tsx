@@ -1,9 +1,9 @@
 import { useState } from 'react';
+import { PageLayout } from '../../components/PageLayout';
 import { StateMark } from '../../components/StateMark';
+import { useAttempt } from '../../hooks/useAttempt';
 import type { ApiClient } from '../../services/api-client';
 import { requestRestart } from '../../services/install';
-import { StepLayout } from './StepLayout';
-import { useAttempt } from './useAttempt';
 
 /** After the recovery key is confirmed: remove the medium, then restart. */
 export function RestartStep({ client }: { client: ApiClient }) {
@@ -17,7 +17,7 @@ export function RestartStep({ client }: { client: ApiClient }) {
     }, 'The restart was not accepted. Restart the computer by hand.');
 
   return (
-    <StepLayout
+    <PageLayout
       title="Installed"
       icon="restart"
       actions={
@@ -28,7 +28,7 @@ export function RestartStep({ client }: { client: ApiClient }) {
         )
       }
     >
-      <p className="step__intro">
+      <p className="page__intro">
         Remove the installation medium (the disc, or the virtual disc in the virtual machine's settings), then restart.
       </p>
       {restarting && (
@@ -43,6 +43,6 @@ export function RestartStep({ client }: { client: ApiClient }) {
           {problem}
         </p>
       )}
-    </StepLayout>
+    </PageLayout>
   );
 }

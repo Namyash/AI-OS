@@ -1,7 +1,7 @@
 import { useState } from 'react';
+import { PageLayout } from '../../components/PageLayout';
 import { StateMark, type StateMarkKind } from '../../components/StateMark';
 import type { InstallProgress, StepState } from '../../services/install';
-import { StepLayout } from './StepLayout';
 import { stepLabel } from './wording';
 
 const MARKS: Readonly<Record<StepState, StateMarkKind>> = {
@@ -48,8 +48,8 @@ export function ProgressStep({ progress, contactLost }: ProgressStepProps) {
   const current = progress.find((step) => step.state === 'running');
 
   return (
-    <StepLayout title="Installing" icon="install">
-      <p className="step__intro">Do not turn the computer off. This takes a while.</p>
+    <PageLayout title="Installing" icon="install">
+      <p className="page__intro">Do not turn the computer off. This takes a while.</p>
 
       {total > 0 ? (
         <div className="progress">
@@ -87,6 +87,6 @@ export function ProgressStep({ progress, contactLost }: ProgressStepProps) {
           ))}
         </ol>
       )}
-    </StepLayout>
+    </PageLayout>
   );
 }

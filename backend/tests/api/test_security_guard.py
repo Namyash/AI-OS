@@ -12,6 +12,7 @@ from starlette.websockets import WebSocketDisconnect
 from backend.api.app import create_app
 from backend.core.config import load_settings
 from backend.tests.api.support import PORT, client_for
+from backend.tests.settings_support import settings_environment
 
 UNAUTHORIZED_BODY = {"error": {"code": "unauthorized", "message": "Authentication required"}}
 # Every path the app can answer, plus ones it cannot: the guard must not reveal which exist.
@@ -105,17 +106,7 @@ def test_loopback_hosts_on_the_service_port_are_accepted(client: TestClient, aut
 @pytest.mark.parametrize("bind_host", ["127.0.0.1", "127.0.0.2", "127.255.255.254", "::1"])
 def test_the_configured_bind_address_is_an_accepted_host(tmp_path: Path, bind_host: str) -> None:
     # config accepts every literal in 127.0.0.0/8 and ::1; a service bound to one must answer requests made to it.
-    settings = load_settings(
-        {
-            "PAI_HOST": bind_host,
-            "PAI_PORT": str(PORT),
-            "PAI_DATA_DIR": str(tmp_path / "state"),
-            "PAI_TOKEN_FILE": str(tmp_path / "run" / "token"),
-            "PAI_ENDPOINT_FILE": str(tmp_path / "run" / "endpoint"),
-            "PAI_STATIC_DIR": str(tmp_path / "ui"),
-            "PAI_INSTALL_SOCKET": str(tmp_path / "run" / "install.sock"),
-        }
-    )
+    settings = load_settings(settings_environment(tmp_path, PAI_HOST=bind_host, PAI_PORT=str(PORT)))
     address = f"[{bind_host}]" if ":" in bind_host else bind_host
     with client_for(create_app(settings)) as client:
         auth = {"Authorization": f"Bearer {settings.token_file.read_text(encoding='ascii')}"}

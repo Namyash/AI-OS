@@ -1,18 +1,18 @@
 #!/usr/bin/env bash
-# Assembles the live-build "config" tree from the repository: package lists, root-filesystem overlays, chroot hooks
-# and the code under /opt/pai (the backend, the kiosk launcher, the installer engine, the built frontend). in-container-build.sh runs it
-# between `lb config` and `lb build`. It takes only paths, so tests/security/test_image_assembly.py runs the very same
-# script on its own against a scratch directory.
+# Assembles the live-build "config" tree from the repository: package lists, root-filesystem overlays, chroot hooks,
+# the code under /opt/pai (the Python packages in CODE_PACKAGES below, the built frontend) and the compiled engine for AI
+# models. in-container-build.sh runs it between `lb config` and `lb build`. It takes only paths, so
+# tests/security/test_image_assembly.py runs the very same script on its own against a scratch directory.
 #
-# usage: assemble-config.sh <os-dir> <backend-dir> <kiosk-dir> <installer-dir> <frontend-dist-dir> <config-dir>
+# usage: assemble-config.sh <os-dir> <code-dir> <frontend-dist-dir> <llama-dir> <config-dir>
 #   <os-dir>             the repository's os/ directory. Every component os/<name>/ may hold package-lists/ (copied to
 #                        config/package-lists), rootfs/ (the image root overlay, config/includes.chroot) and hooks/
 #                        (chroot hooks, config/hooks/live). Components are discovered, never listed here.
-#   <backend-dir>        the repository's backend/ directory, installed at /opt/pai/backend
-#   <kiosk-dir>          the repository's kiosk/ directory, installed at /opt/pai/kiosk
-#   <installer-dir>      the repository's installer/ directory (the install engine), installed at /opt/pai/installer
+#   <code-dir>           where the Python packages lie (the repository itself), each installed at /opt/pai/<package>
 #   <frontend-dist-dir>  the PRODUCTION BUILD of the frontend (build-frontend.sh makes it), installed at
 #                        /opt/pai/frontend. Never the sources: no node_modules, no TypeScript.
+#   <llama-dir>          the compiled program that runs AI models with its libraries (a stage of the builder's Dockerfile makes
+#                        it), installed at /usr/lib/pai/llama
 #   <config-dir>         the live-build config directory to fill
 #
 # Rules this script enforces for every component, so none has to repeat them:
@@ -29,25 +29,25 @@ export LC_ALL=C
 # Directories this script creates must not depend on the caller's umask (0002 would leave them group-writable).
 umask 022
 
-if [ "$#" -ne 6 ]; then
-    echo "usage: $0 <os-dir> <backend-dir> <kiosk-dir> <installer-dir> <frontend-dist-dir> <config-dir>" >&2
+if [ "$#" -ne 5 ]; then
+    echo "usage: $0 <os-dir> <code-dir> <frontend-dist-dir> <llama-dir> <config-dir>" >&2
     exit 2
 fi
 OS_DIR=$1
-BACKEND_DIR=$2
-KIOSK_DIR=$3
-INSTALLER_DIR=$4
-FRONTEND_DIST_DIR=$5
-CONFIG_DIR=$6
+CODE_DIR=$2
+FRONTEND_DIST_DIR=$3
+LLAMA_DIR=$4
+CONFIG_DIR=$5
 
-# Where each tree lives in the image. pai-backend.service and pai-kiosk.service run `python3 -m backend` / `-m kiosk`
-# from the parent directory (WorkingDirectory=/opt/pai), pai-install-auto.service runs `python3 -m installer` from there
-# too, and the backend serves the UI from its default static
-# directory; tests/security/test_image_assembly.py keeps all of these equal to what the units and the settings say.
-BACKEND_IMAGE_DIR=opt/pai/backend
-KIOSK_IMAGE_DIR=opt/pai/kiosk
-INSTALLER_IMAGE_DIR=opt/pai/installer
+# The Python packages the image needs. A service runs `python3 -m <package>` from CODE_IMAGE_DIR (its WorkingDirectory=),
+# where a package also finds the others it imports. build-iso.sh mounts each of them into the builder. The backend serves
+# the UI from its default static directory. tests/security/test_image_assembly.py keeps all of this equal to what the
+# units, the mounts and the settings say.
+CODE_PACKAGES=(backend kiosk installer model_runtime helper_service)
+CODE_IMAGE_DIR=opt/pai
 FRONTEND_IMAGE_DIR=opt/pai/frontend
+# Not under /opt/pai, which is code that is read and never executed, but a directory pai-llm.service may execute from.
+LLAMA_IMAGE_DIR=usr/lib/pai/llama
 
 # What stays out of the image from a Python tree, matched by name at any depth: the tests, bytecode caches and
 # documentation. Everything else ships, including the SQL migrations the code reads at run time and any package or
@@ -85,7 +85,7 @@ normalise_modes() {
     done < <(find "$1" -type f -print0)
 }
 
-# install_tree <label> <source-dir> <image-dir> <prune|keep>: a tree of code or data for /opt/pai, as root-owned files
+# install_tree <label> <source-dir> <image-dir> <prune|keep>: a tree of code or data, as root-owned files
 # nobody else can write: the service accounts run this code, so they must not be able to change it. "prune" leaves out
 # what CODE_EXCLUDE_* names.
 install_tree() {
@@ -142,12 +142,16 @@ done < <(find "$CONFIG_DIR/hooks/live" -type f -print0)
 # The hook directories take the source directory's mode (0777 on a Windows-backed checkout): same rule as everywhere else.
 find "$CONFIG_DIR/hooks" -type d -exec chmod 0755 {} +
 
-install_tree backend "$BACKEND_DIR" "$BACKEND_IMAGE_DIR" prune
-install_tree kiosk "$KIOSK_DIR" "$KIOSK_IMAGE_DIR" prune
-install_tree installer "$INSTALLER_DIR" "$INSTALLER_IMAGE_DIR" prune
+for package in "${CODE_PACKAGES[@]}"; do
+    install_tree "$package" "$CODE_DIR/$package" "$CODE_IMAGE_DIR/$package" prune
+done
 install_tree "frontend build output" "$FRONTEND_DIST_DIR" "$FRONTEND_IMAGE_DIR" keep
 # The backend answers "/" with this file; a build that produced none must stop the image build, not ship a blank UI.
 [ -f "$CONFIG_DIR/includes.chroot/$FRONTEND_IMAGE_DIR/index.html" ] ||
     fail "frontend build output has no index.html: $FRONTEND_DIST_DIR"
 
-echo "Assembled $components component(s), the backend, the kiosk, the installer and the frontend build into $CONFIG_DIR"
+install_tree "model engine" "$LLAMA_DIR" "$LLAMA_IMAGE_DIR" keep
+[ -f "$CONFIG_DIR/includes.chroot/$LLAMA_IMAGE_DIR/llama-server" ] || fail "the model engine has no llama-server: $LLAMA_DIR"
+chmod 0755 "$CONFIG_DIR/includes.chroot/$LLAMA_IMAGE_DIR/llama-server" # the one file in it that is started; the rest are libraries
+
+echo "Assembled $components component(s), the code of the services, the frontend build and the model engine into $CONFIG_DIR"

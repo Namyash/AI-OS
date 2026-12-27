@@ -558,8 +558,9 @@ def test_backend_unit_does_not_restart_after_exits_a_restart_cannot_fix() -> Non
 def test_sysusers_defines_the_planned_service_accounts_without_login() -> None:
     entries = _sysusers_entries()
     users = {entry[1]: entry for entry in entries if entry[0] == "u"}
-    # The PHASE1_PLAN M1.3 accounts, the M1.4 kiosk account and the account of the boot self-check (M1.2).
-    assert set(users) == {"pai", "pai-llm", "pai-ui", "pai-selfcheck"}
+    # The PHASE1_PLAN M1.3 accounts, the M1.4 kiosk account, the account of the boot self-check (M1.2), that of the
+    # model store (M2.3) and that of the service that fetches models (M2.4).
+    assert set(users) == {"pai", "pai-llm", "pai-ui", "pai-selfcheck", "pai-models", "pai-download"}
     assert all(entry[-1] == "/usr/sbin/nologin" for entry in users.values())
     assert _backend_unit().scalar("User") in users
 
@@ -592,6 +593,13 @@ def test_token_group_lets_the_kiosk_read_but_not_write_the_token() -> None:
     assert TOKEN_FILE_MODE & 0o040, "the group must be able to read the token"
     assert not TOKEN_FILE_MODE & 0o020, "the group must not be able to write the token"
     assert not TOKEN_FILE_MODE & 0o007, "others must have no access to the token"
+
+
+def test_only_the_backend_and_the_self_check_may_talk_to_the_model_runtime() -> None:
+    # Whoever is in this group can ask a model anything and read the model files. The kiosk is not: a browser that is
+    # taken over has to go through the backend, which knows who is asking.
+    members = {entry[1] for entry in _sysusers_entries() if entry[0] == "m" and entry[2] == "pai-llm"}
+    assert members == {"pai", "pai-selfcheck"}
 
 
 def _hook_commands() -> list[list[str]]:

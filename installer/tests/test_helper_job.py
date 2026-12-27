@@ -9,9 +9,9 @@ from typing import Any
 
 import pytest
 
+from helper_service import errors
+from helper_service.errors import HelperError
 from installer import log
-from installer.helper import errors
-from installer.helper.errors import HelperError
 from installer.helper.job import FAILED, IDLE, RUNNING, SUCCEEDED
 from installer.log import redact
 from installer.tests.fakes import GIB, FakeSystem

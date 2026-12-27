@@ -14,6 +14,8 @@ from pathlib import Path
 
 import pytest
 
+from tests.security.test_offline_runner import SKIPPED_DIRECTORIES
+
 REPO = Path(__file__).resolve().parents[2]
 RULESET = REPO / "os" / "security" / "rootfs" / "etc" / "nftables.conf"
 UNIT_KINDS = {".service", ".socket", ".target", ".timer", ".path", ".mount"}
@@ -33,8 +35,9 @@ def output_of(*command: str, **environment: str) -> tuple[int, str]:
 def shell_scripts() -> list[str]:
     """Every file that says in its first line that it is a shell script, whatever its name (a hook ends in .chroot)."""
     found = []
-    for folder in ("backend", "installer", "kiosk", "os", "scripts", "tests"):
-        for path in (REPO / folder).rglob("*"):
+    folders = [path for path in REPO.iterdir() if path.is_dir() and path.name not in SKIPPED_DIRECTORIES]
+    for folder in folders:
+        for path in folder.rglob("*"):
             if path.is_file():
                 with path.open("rb") as file:
                     if re.match(rb"#!.*\b(ba)?sh\b", file.readline(200)):

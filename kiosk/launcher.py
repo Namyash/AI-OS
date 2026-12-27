@@ -43,6 +43,7 @@ PAGE_POLL_INTERVAL = 0.25  # seconds between two looks while waiting for the pag
 SUPERVISION_SLICE = 0.2  # seconds between two checks that the browser is alive
 RENEW_AT_FRACTION = 0.8  # a session is replaced after this fraction of its lifetime
 STOP_GRACE = 5.0  # seconds the browser gets to exit after being asked to
+EXIT_NOTICE = 2.0  # seconds in which the exit of a browser that closed its DevTools pipe has to show
 _PROBE_TIMEOUT_FLOOR = 5.0  # a look at a running page never waits longer than this, whatever the browser timeout
 
 
@@ -74,10 +75,16 @@ class PageDriver:
             timeout=self._settings.browser_timeout,
         )
 
-    def require_browser_alive(self) -> None:
-        status = self._browser.poll()
-        if status is not None:
-            raise KioskError(f"the browser exited unexpectedly (status {status})")
+    def require_browser_alive(self, for_seconds: float = 0.0) -> None:
+        """``KioskError`` with its exit status when the browser is gone, or when it goes within the given time."""
+        deadline = time.monotonic() + for_seconds
+        while True:
+            status = self._browser.poll()
+            if status is not None:
+                raise KioskError(f"the browser exited unexpectedly (status {status})")
+            if time.monotonic() >= deadline:
+                return
+            time.sleep(SUPERVISION_SLICE)
 
     # ------------------------------------------------------------------ getting the UI up
     def attach_page(self) -> None:
@@ -253,11 +260,17 @@ def run(settings: Settings, environ: Mapping[str, str], hold_stop_requests: Call
         cdp = CdpClient(browser.reply_fd, browser.command_fd)
 
         page = PageDriver(settings, endpoint, browser, cdp, ready)
-        page.attach_page()
-        page.install_cookie(session)
-        page.navigate()
-        page.wait_for_shell()
-        page.supervise(session)
+        try:
+            page.attach_page()
+            page.install_cookie(session)
+            page.navigate()
+            page.wait_for_shell()
+            page.supervise(session)
+        except KioskError:
+            if cdp.closed:
+                # A browser that dies closes its pipe a moment before its exit can be seen, and how it ended says more.
+                page.require_browser_alive(for_seconds=EXIT_NOTICE)
+            raise
     finally:
         hold_stop_requests()
         try:

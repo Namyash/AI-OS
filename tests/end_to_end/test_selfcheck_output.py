@@ -1,23 +1,15 @@
 """Fast tests (no Docker) for reading the self-check verdict from serial console output.
 
-The serial_*.log fixtures in tests/end_to_end/fixtures are excerpts of the console log of one real boot of the ISO
-under QEMU through the real harness (then the self-check printed `RESULT|PASS|12/12`): kernel and systemd noise, status
-lines with ANSI colours and carriage returns, the login prompt with terminal-reset sequences in front of the first
-check line, and the journald console prefix on every self-check line. The backend's bearer token is never printed by
-the script, and a test below keeps it out of the files.
+The serial_*.log fixtures in tests/end_to_end/fixtures are excerpts of the console logs of real boots of the ISO under
+QEMU: kernel and systemd noise, status lines with ANSI colours and carriage returns, the login prompt with
+terminal-reset sequences in front of the first check line, and the journald console prefix on every self-check line. The
+backend's bearer token is never printed by the script, and a test below keeps it out of the files.
 
-The excerpts were then brought up to the 16 checks the script runs now (the kiosk, the process-state scan and the
-account check were added): the four new check lines, the kiosk unit in the status stream (and no getty on tty1, which
-the kiosk owns), the later check timestamps (the self-check now waits for the kiosk) and the harness's new memory
-default are composed by hand in the script's own wording around the real captured lines. They are to be replaced by an
-excerpt of a real boot of an image that has the kiosk (see "The serial-log fixtures" in
-docs/development/BOOT_TESTING.md).
-
-* serial_all_pass.log is the excerpt as it is.
-* serial_one_failure.log is the same excerpt with one check line replaced by a failure (no-external-listeners, in the
-  script's own wording from a boot whose systemd-resolved listened on the LLMNR port) and the summary changed to 15/16.
-* serial_no_result.log is the same excerpt cut after the backend-health line, as if the console had been cut.
+* serial_all_pass.log is a live boot, serial_installed_all_pass.log an installed system.
+* serial_one_failure.log and serial_no_result.log are the live boot with one failed check, and cut off in the middle.
 * serial_garbage.log is boot noise from a kernel and systemd with no self-check in it.
+
+`python -m tests.end_to_end.refresh_serial_fixtures` makes them again from the logs of the last real boots.
 
 The harness writes control characters as visible markers, and so do the files: `<ESC>` is the escape character and
 `<U+000D>` a carriage return; `load` turns them back. The tests also re-create CRLF line endings. The files stay plain,
@@ -31,6 +23,7 @@ from pathlib import Path
 
 import pytest
 
+from tests.end_to_end.refresh_serial_fixtures import cut_short, excerpt, with_a_failure
 from tests.end_to_end.selfcheck_output import (
     INSTALLED_ONLY_CHECKS,
     REQUIRED_CHECKS,
@@ -305,6 +298,13 @@ def test_a_real_log_cut_off_before_the_result_line_is_a_failure() -> None:
     assert any("required check(s) missing" in problem and "backend-sandbox-exposure" in problem for problem in problems)
 
 
+def test_the_recordings_of_boots_that_went_wrong_belong_to_the_good_one() -> None:
+    good = (FIXTURES / "serial_all_pass.log").read_text(encoding="utf-8")
+    assert (FIXTURES / "serial_one_failure.log").read_text(encoding="utf-8") == with_a_failure(good)
+    assert (FIXTURES / "serial_no_result.log").read_text(encoding="utf-8") == cut_short(good)
+    assert excerpt(good) == good, "a recording has nothing in it that the next refresh would leave out"
+
+
 def test_a_boot_log_without_the_selfcheck_is_a_failure_not_a_pass() -> None:
     text = load("serial_garbage.log")
     assert parse_selfcheck(text) == []
@@ -336,11 +336,11 @@ def installed_run(**overrides: str) -> str:
     return "\n".join([*lines, line("RESULT", "PASS", f"{len(names)}/{len(names)}")])
 
 
-def test_a_live_boot_requires_the_sixteen_and_an_installed_one_adds_exactly_the_installed_only_checks() -> None:
+def test_an_installed_boot_adds_exactly_the_installed_only_checks_to_those_of_a_live_one() -> None:
     assert required_checks(installed=False) == REQUIRED_CHECKS
     assert required_checks(installed=True) == (*REQUIRED_CHECKS, *INSTALLED_ONLY_CHECKS)
-    assert len(REQUIRED_CHECKS) == 16
-    assert len(required_checks(installed=True)) == 18
+    assert len(REQUIRED_CHECKS) == 19  # written out: a check that is dropped everywhere at once is noticed here
+    assert len(required_checks(installed=True)) == 21
 
 
 def test_the_installed_only_checks_are_new_names_without_duplicates() -> None:
@@ -377,16 +377,16 @@ def test_a_failing_installed_only_check_is_reported_as_failed(name: str) -> None
     assert selfcheck_problems(parse_selfcheck(text), installed=True) == [f"{name} FAILED: broken"]
 
 
-def test_an_installed_run_whose_summary_still_counts_sixteen_is_a_failure() -> None:
-    n = len(required_checks(installed=True))
-    text = installed_run().replace(f"|PASS|{n}/{n}", "|PASS|16/16")
+def test_an_installed_run_whose_summary_counts_only_the_checks_of_a_live_boot_is_a_failure() -> None:
+    n, live = len(required_checks(installed=True)), len(REQUIRED_CHECKS)
+    text = installed_run().replace(f"|PASS|{n}/{n}", f"|PASS|{live}/{live}")
     problems = selfcheck_problems(parse_selfcheck(text), installed=True)
-    assert any("RESULT reports 16/16 but 18/18 check lines were seen" in problem for problem in problems)
+    assert any(f"RESULT reports {live}/{live} but {n}/{n} check lines were seen" in problem for problem in problems)
 
 
 def test_a_real_installed_log_is_accepted_as_installed_and_refused_as_live() -> None:
     results = parse_selfcheck(load("serial_installed_all_pass.log"))
     assert selfcheck_problems(results, installed=True) == []
     assert [result.name for result in results if result.name != "RESULT"] == list(required_checks(installed=True))
-    assert results[-1] == CheckResult("RESULT", True, "18/18")
+    assert results[-1] == CheckResult("RESULT", True, f"{len(results) - 1}/{len(results) - 1}")
     assert selfcheck_problems(results) != []

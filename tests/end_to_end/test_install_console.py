@@ -454,7 +454,7 @@ def test_a_clean_installed_boot_has_no_problem() -> None:
     assert boot_problems("Please unlock disk x: \n" + selfcheck_text()) == []
 
 
-def test_an_installed_boot_needs_all_eighteen_checks() -> None:
+def test_an_installed_boot_needs_the_checks_for_installed_systems_as_well() -> None:
     (found,) = boot_problems(selfcheck_text(installed=False))
     assert found.startswith("required check(s) missing from the output: root-encrypted, no-live-remnants")
     (found,) = boot_problems(selfcheck_text(drop="no-live-remnants"))

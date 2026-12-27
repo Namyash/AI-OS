@@ -7,7 +7,7 @@ set -euo pipefail
 
 WORK=/work
 RESULTS=/tmp/results
-SUITES=(as-root backend kiosk installer security boot-harness self-check design frontend)
+SUITES=(as-root backend kiosk installer model-runtime security boot-harness self-check design frontend)
 
 # run_suite <name> <command>...: runs the command with its output in <name>.log and notes how it ended and how long it took.
 run_suite() {
@@ -40,7 +40,7 @@ fi
 cd "$WORK"
 coverage_options=()
 if [ "${PAI_TEST_COVERAGE:-0}" = 1 ]; then
-    coverage_options=(--cov=backend --cov=kiosk --cov=installer --cov=scripts --cov=os --cov-branch --cov-report=)
+    coverage_options=(--cov=backend --cov=kiosk --cov=installer --cov=model_runtime --cov=helper_service --cov=scripts --cov=os --cov-branch --cov-report=)
 fi
 
 pytest_suite() {
@@ -56,8 +56,9 @@ frontend_checks() {
 
 pytest_suite backend backend/tests &
 pytest_suite kiosk kiosk/tests &
-pytest_suite installer installer/tests &
-pytest_suite security tests/security tests/test_bash_support.py &
+pytest_suite installer installer/tests helper_service/tests &
+pytest_suite model-runtime model_runtime/tests &
+pytest_suite security tests/security tests/test_bash_support.py tests/test_documents.py tests/test_project_plan.py &
 pytest_suite boot-harness tests/end_to_end --ignore=tests/end_to_end/test_selfcheck_script.py &
 pytest_suite self-check tests/end_to_end/test_selfcheck_script.py &
 pytest_suite design tests/design &

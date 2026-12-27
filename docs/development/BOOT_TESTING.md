@@ -4,7 +4,7 @@ The boot test starts the built ISO in a virtual machine, lets it reach `multi-us
 itself: the firewall, the module lockdown, the kernel hardening values, the listening sockets, the core services, the
 backend service (running, unprivileged, loopback only, refusing anonymous requests, answering an authenticated one, sandboxed),
 the kiosk (running as its own account with Chromium below it, and reporting that the shell rendered and the backend is
-connected), that no process holds a live credential in its command line or environment, and that no account has a password
+connected), the engine for AI models (answering, without a network, unprivileged), that no process holds a live credential in its command line or environment, and that no account has a password
 that ships in the image. The verdict is read from the VM's serial console. It runs on a machine with no hypervisor (risk R1): QEMU emulates the
 CPU in software (TCG) inside a Docker container.
 
@@ -30,13 +30,10 @@ both boot tests together take about three minutes when nothing else runs. The se
 to render (up to `PAI_SELFCHECK_KIOSK_TIMEOUT`, 600 s by default), so on a busy machine expect much longer.
 
 The fast tests need no Docker. `test_selfcheck_script.py` runs the real self-check script under `bash` against a simulated
-machine ([how](#the-simulated-machine)), so it needs a working `bash`. It is about 190 runs of the script; they are started
-together (eight at a time) and each test reads its own finished run, so `tests/end_to_end` together with `tests/security` took
-7 minutes 40 seconds on the development machine (Windows, where starting a process is slow; one run alone takes about six seconds,
-because the script starts five `python3` programs and the backend's settings loader imports pydantic). Every `bash` on `PATH` is tried until
-one runs (on Windows the first can be the WSL launcher with no distribution behind it, which fails every command while Git Bash
-is further down `PATH`), so the result does not depend on which shell pytest was started from. Without any working `bash` those
-tests skip, and the skip reason says so: look for it in the summary, because a skipped module is not a pass.
+machine ([how](#the-simulated-machine)): one run of the script for each scenario, eight at a time, and each test reads its own finished run. It needs a
+working `bash` and Unix sockets, so **on Windows all of it is skipped** (Python has no Unix sockets there), and the skip reason says so. A skipped module is not
+a pass: after a change to the self-check run `bash scripts/test/run-offline.sh`, which has everything these tests need. Every `bash` on `PATH` is tried until one runs, so the
+result does not depend on which shell pytest was started from.
 
 ### Exit status of the command line
 
@@ -59,6 +56,7 @@ All optional.
 | `PAI_QEMU_CPUS` | `2` | Guest CPUs (a whole number; emulated, they share the container's host threads) |
 | `PAI_SELFCHECK_READY_TIMEOUT` | `120` | Read by the self-check script, not the harness: whole seconds it waits for the backend to finish starting. The simulated runs of the script tests set it to `0`. A value that is not a whole number makes the backend checks fail with that reason |
 | `PAI_SELFCHECK_KIOSK_TIMEOUT` | `600` | Read by the self-check script, not the harness: whole seconds, one budget for everything it waits for about the kiosk (the unit becoming active, Chromium running below it, the readiness file saying ready). The launcher's own bounds add up to 540 s (backend files 60, browser 240, page 240), so the default is one full attempt with margin. The simulated runs of the script tests set it to `0`. A value that is not a whole number makes both kiosk checks fail with that reason. |
+| `PAI_SELFCHECK_LLM_TIMEOUT` | `120` | The same for the engine for AI models: whole seconds for its unit to be active and its connection to answer |
 
 A value that is not a finite number of at least 1 (`abc`, `0`, `-3`, `nan`, `inf`) is rejected with the variable's name, and so
 is a fractional memory or CPU count (`1.9`), which would otherwise be truncated to a different size.
@@ -91,13 +89,13 @@ is a fractional memory or CPU count (`1.9`), which would otherwise be truncated 
      comes, QEMU's stdin is `/dev/null`) and was still running after 200 s, so a broken image cost the full timeout; with it QEMU
      exited after 108 s with `Rebooting automatically due to panic= boot argument`.
 6. **In the guest.** `pai-selfcheck.service` (enabled at build time by `os/security/hooks/0100-enable-selfcheck.hook.chroot`)
-   starts after `multi-user.target`, `nftables.service`, `systemd-networkd.service`, `pai-backend.service` and
-   `pai-kiosk.service`, runs `/usr/lib/pai/security-selfcheck.sh` as the unprivileged user `pai-selfcheck` (a member of the
-   backend's group, so it can read the bearer token), prints the verdict to the journal and the console, and powers the machine off
-   (`SuccessAction=` and `FailureAction=poweroff-force`), whatever the outcome. `TimeoutStartSec=` is 900 s: the script waits up to
-   120 s for the backend and then up to 600 s for the kiosk, and a test keeps the limit above their sum. The account holds exactly
-   three capabilities, each for one check and none of them able to write: `CAP_NET_ADMIN` (listing the firewall),
-   `CAP_SYS_PTRACE` (reading other accounts' `/proc/<pid>/environ`) and `CAP_DAC_READ_SEARCH` (reading the root-only
+   starts after `multi-user.target`, `nftables.service`, `systemd-networkd.service`, `pai-backend.service`,
+   `pai-kiosk.service` and `pai-llm.service`, runs `/usr/lib/pai/security-selfcheck.sh` as the unprivileged user `pai-selfcheck` (a member of the
+   backend's group, so it can read the bearer token, and of the group of the engine for AI models, so it can connect to it), prints the verdict to the journal and the console, and powers the machine off
+   (`SuccessAction=` and `FailureAction=poweroff-force`), whatever the outcome. `TimeoutStartSec=` is 1020 s: the script waits up to
+   120 s for the backend, then up to 600 s for the kiosk, then up to 120 s for the engine, and a test keeps the limit above their sum. The account holds exactly
+   three capabilities, none of them able to write: `CAP_NET_ADMIN` (listing the firewall),
+   `CAP_SYS_PTRACE` (reading other accounts' `/proc/<pid>/environ` and which network a process is in) and `CAP_DAC_READ_SEARCH` (reading the root-only
    `/etc/shadow`). It does not run as root: as uid 0 `systemctl` would reach PID 1 over its private socket, which accepts root
    without any capability, so a flaw in a check could start units outside the unit's sandbox.
 7. **Streaming and ending.** The harness streams the serial output and stops at the first of: the container exits (the
@@ -108,13 +106,13 @@ is a fractional memory or CPU count (`1.9`), which would otherwise be truncated 
    output), because docker, the ISO or the emulator failed.
 8. **Verdict.** `selfcheck_output.parse_selfcheck()` reads the `PAI-SELFCHECK|...` lines; `selfcheck_problems()` decides.
    **A boot that never prints the final `RESULT` line is a failure, never a pass, and so is a run that checked nothing**: the
-   output must contain every check in `REQUIRED_CHECKS` (the sixteen below; an *installed* system adds `INSTALLED_ONLY_CHECKS`, two more, see "Installed-system checks"), so `RESULT|PASS|0/0`, an unrelated check with a matching
+   output must contain every check in `REQUIRED_CHECKS` (the nineteen below; an *installed* system adds `INSTALLED_ONLY_CHECKS`, two more, see "Installed-system checks"), so `RESULT|PASS|0/0`, an unrelated check with a matching
    count, or an ISO built before a check existed cannot pass. `REQUIRED_CHECKS` is written down in `selfcheck_output.py` on
    purpose instead of being read from the script (a script edited to drop a check must not lower the bar the harness holds an
    image to); `test_selfcheck_wiring.py` keeps it equal to the script's `CHECKS` table, in order, and checks that every table
    entry is a defined function, that none is listed twice and that no `check_*` function is left out of the table. The required set depends on what was booted
-   (`required_checks(installed=...)`): the boot test of the ISO is a live session and requires the sixteen; the install test
-   (`docs/development/INSTALL_TESTING.md`) boots an installed disk and requires eighteen. Output that reports an installed-only check on
+   (`required_checks(installed=...)`): the boot test of the ISO is a live session and requires the first; the install test
+   (`docs/development/INSTALL_TESTING.md`) boots an installed disk and requires both. Output that reports an installed-only check on
    a live boot, or lacks one on an installed boot, is a failure either way: image and harness disagree about what was booted.
 
 ### The console is untrusted
@@ -150,7 +148,7 @@ values the script repeats from `os/security/rootfs/etc` are the policy floor of 
 | Check | Passes when | Where the expectation comes from |
 |---|---|---|
 | `live-root` | the script looked at the real `/proc` and `/etc` | The script has a test-only `PAI_SELFCHECK_ROOT` prefix so it can be run against a simulated tree; this check fails whenever it is set, so a simulated run can never report overall success |
-| `nft-default-drop` | in `nft -j list ruleset`: each of `input`, `forward`, `output` has at least one `filter` base chain and every such chain has `policy drop`; **no such chain accepts unconditionally** (a catch-all `accept` rule, also one reached through an unconditional `jump` or `goto`, turns policy drop into accept-everything); and **every base chain `/etc/nftables.conf` declares is loaded** with the hook, type and policy it was declared with | Policy table `REQUIRED_DROP_HOOKS` (the floor) and the shipped `nftables.conf` (read at run time). A hook with no chain at all fails: an empty ruleset must not pass. A rule counts as conditional when it holds a `match`, `limit` or `quota` statement; any other statement before an `accept` still leaves it unconditional. The file is read with a small parser of base-chain declarations (`table`, `chain`, `type ... hook ...; policy ...;`); a file with no base chain fails with "nothing to verify" |
+| `nft-default-drop` | in `nft -j list ruleset`: each of `input`, `forward`, `output` has at least one `filter` base chain and every such chain has `policy drop`; **no such chain accepts unconditionally** (a catch-all `accept` rule, also one reached through an unconditional `jump` or `goto`, turns policy drop into accept-everything); **every base chain `/etc/nftables.conf` declares is loaded** with the hook, type and policy it was declared with; and **the gate for downloads is shut**: its set of ports is loaded, and is empty unless `pai-download.service` is running at that moment | Policy table `REQUIRED_DROP_HOOKS` (the floor) and the shipped `nftables.conf` (read at run time). A hook with no chain at all fails: an empty ruleset must not pass. A rule counts as conditional when it holds a `match`, `limit` or `quota` statement; any other statement before an `accept` still leaves it unconditional. The file is read with a small parser of base-chain declarations (`table`, `chain`, `type ... hook ...; policy ...;`); a file with no base chain fails with "nothing to verify" |
 | `modules-blocked` | every `install <module> /bin/false` (or `/bin/true`) line under `/etc/modprobe.d/*.conf` is really blocked: the module is not in `/proc/modules`, and a `modprobe -n -v` dry run shows modprobe would run that blocking command | The `modprobe.d` files themselves. No such line at all fails: there would be nothing to verify. Only the dry run is ever executed: a real `modprobe` after it would only run `/bin/false`, whose outcome is fixed by the line already proven, and (without `CAP_SYS_MODULE`, which the unit does not have) could not load anything anyway, so the check can never load a module |
 | `sysctl-live` | every `key = value` under `/etc/sysctl.d/*.conf` equals the live value in `/proc/sys`; a key with a pattern (`net.ipv4.conf.*.accept_redirects`) is checked for **everything it matches**, so for every network interface | The `sysctl.d` files, read as `systemd-sysctl` reads them: later lines win; a `-key` prefix means "optional"; a pattern does not cover a setting that has a line of its own or that a `-key` line without a value takes out; whitespace is normalised so `/proc/sys` tabs match config spaces. A pattern that matches nothing fails: there would be nothing to verify. Does not use the `sysctl` binary |
 | `no-external-listeners` | no TCP socket in `LISTEN` and no unconnected bound UDP socket on any address other than loopback (`127.0.0.0/8`, `::1`, `::ffff:127.x`), in `/proc/net/tcp`, `tcp6`, `udp`, `udp6`, other than the allow-table entries | Allow-table `LISTEN_ALLOW` in the script, one line and one justification per entry, found by booting the image: UDP 68 and UDP6 546, the DHCP client sockets. An entry covers a socket bound to **one specific address only**: a wildcard bind (`0.0.0.0`, `::`, `::ffff:0.0.0.0`) is never allowed, because the firewall rule that justifies the entry (server replies, source port 67 or 547, from any source address) would then admit traffic from the whole network to it. The detail lists every exception that was used |
@@ -163,6 +161,9 @@ values the script repeats from `os/security/rootfs/etc` are the policy floor of 
 | `backend-sandbox-exposure` | `systemd-analyze security` scores the running unit at most `BACKEND_MAX_EXPOSURE_TENTHS` (1.2; the shipped unit scores 1.1) | Policy value in the script, with the measurement that sets it. It scores the unit as the running systemd loaded it, drop-ins and overrides included, which the lint of the file cannot see |
 | `kiosk-active` | `pai-kiosk.service` is up as its own account with the browser running: within `PAI_SELFCHECK_KIOSK_TIMEOUT` seconds the unit is `active` (a unit that is `failed` or not installed ends the wait at once), its `User=` names an existing account that is not uid 0, the main process (`/proc/<MainPID>/status`) has that uid as real, effective, saved and filesystem uid, and a process with the browser's name is among the **descendants** of that main process (parent links in `/proc/<pid>/stat`, so cage's launcher and every Chromium child count) | `KIOSK_UNIT`. The account is the unit's `User=` as systemd loaded it; the browser's name is the basename of `settings.chromium` from the kiosk's own settings loader (`kiosk.config.load_settings`, in `/opt/pai`, fed with the unit's `Environment=`, so a different `PAI_KIOSK_CHROMIUM` is followed and no browser name is written in the script). The process name is the 15 characters the kernel keeps, so a longer name is cut the same way. A kiosk that systemd restarts during the wait has a new main process whose browser is not below the old pid: when the unit names another `MainPID` after the wait, the probe looks once more (without waiting) at the new one and the checks judge it. A main process that is gone when the check looks is said to be gone (`the main process of pai-kiosk.service, pid N, is gone (cannot read /proc/N/status)`) with what systemd reports now: `systemd still names that pid`, or `systemd now reports MainPID=M`, which means the unit restarted or died after the wait began. **When either kiosk check fails, its detail ends with the unit's state and journal** (below) |
 | `kiosk-ready` | the readiness file the kiosk publishes says the page is up: it is a JSON object with the schema `version` of `kiosk/readiness.py`, `state` `ready`, `shell_rendered` `true`, and a `status_bar` that is `Backend connected` or starts with `Backend connected ` (a connecting, unreachable or no-session page does not match, and neither does a longer word that merely starts with it) | The file's path from the kiosk's settings loader (`PAI_KIOSK_READY_FILE`, default `/run/pai-ui/ready`), the version and state names from `kiosk.readiness` itself, and the label from the script's `KIOSK_BACKEND_CONNECTED_LABEL`, which a test keeps equal to `frontend/src/components/StatusBar.tsx` (the readiness file carries no machine-readable "connected" fact, only that line's text). The same wait as `kiosk-active`, one budget for both. Anything the file holds is cut to 60 characters before it reaches the detail |
+| `llm-answers` | `pai-llm.service` is `active` and the engine for AI models answers on its private connection within `PAI_SELFCHECK_LLM_TIMEOUT` seconds: `GET /health` says `{"status":"ok"}` and `GET /models` gives a list. The detail says how many models it knows; a new image has none, and that passes | `LLM_UNIT` and `LLM_SOCKET`, which a test keeps equal to the unit's `--host`. The connection is a Unix socket that only the group `pai-llm` may use, so an answer also shows that the self-check's account is in it |
+| `llm-no-network` | the engine's main process is in a network namespace of its own (`/proc/<MainPID>/ns/net` differs from the self-check's) **and** that network holds nothing but `lo`. Both are needed: a machine without a network card shows only `lo` in its ordinary network too | The kernel's own files under `/proc/<MainPID>`. Seeing which network a process is in takes `CAP_SYS_PTRACE`. The process of a loaded model is started by the engine and is in the same network |
+| `llm-unprivileged` | the same as `backend-unprivileged`, for `pai-llm.service` | The same code. An engine that has crashed while the self-check looked at it fails, also when systemd has started it again; the detail says so. That the engine can start no other program and see no foreign file is not checked at boot, but by `model_runtime/tests/integration/run.sh`, which attacks the service from the inside |
 | `no-secret-in-process-state` | no process holds a live credential in its argument list or environment. For **every** process under `/proc` the script reads `cmdline` and `environ`; the bearer token (read from the token file inside the checking program, never passed to it) must not occur in either, and every *credential-shaped* string (urlsafe base64 characters, exactly 43 of them, bounded by other characters: what `secrets.token_urlsafe(32)` makes) is sent to the backend as a bearer token and as the `pai_session` cookie (`GET /health`) and must get anything but a `200`. A browser session id is not known to the check, which is why candidates are tried against the live backend instead of looked up. It also fails when a process's files cannot be read (a process that ended meanwhile is skipped, any other error is named), when the backend does not answer a candidate, when there are more than 200 candidates (testing only some would prove nothing), and when no process could be examined | The token file and the endpoint file are the paths the backend's settings loader gives (the backend unit's `Environment=`); the request goes to the loopback `http` origin the backend published in the endpoint file, and the check refuses any other (a name, or an address beyond loopback), so a candidate is never sent anywhere else. `CREDENTIAL_LENGTH` and `SESSION_COOKIE` are tables in the script that a test keeps equal to `backend/api/auth.py` and `backend/api/sessions.py`. The detail holds counts, process ids and process names only: never the token, a session id or a candidate, whether the backend accepted it or not (every simulated run asserts that). A secret glued to other urlsafe characters is not a credential-shaped string; the token itself is still found by the substring search, a session id is not |
 | `no-default-credentials` | every account in `/etc/shadow` has a lock marker (`!` or `*`, also with a hash behind it) as its password field, and the file's mode gives nothing to "other". An account with a usable hash, **or an empty field** (a login that needs no password), fails and is named; a malformed line, an empty file, an unreadable file and a mode that cannot be read fail too | The file itself. Hashes are never printed, only account names. Reading the root-only file needs `CAP_DAC_READ_SEARCH`, the mode alone needs nothing. On the image this proves the live-config component `os/security/rootfs/usr/lib/live/config/9980-pai-lock-live-user` worked (risk R16, below) |
 
@@ -173,7 +174,7 @@ If the script itself dies before the summary, a trap prints `RESULT|FAIL|self-ch
 The backend checks share one probe: `probe_backend` runs before any check, waits for the unit, and has one `python3` process
 (`-s -B`, so no per-user site code and no bytecode) ask the running service its questions; a failing probe is recorded and
 reported by each check that needs its answer. A crashed probe fails those checks with the crash's last line and never stops the others.
-`probe_kiosk` does the same for the kiosk, after the backend wait: it waits for the unit, then one more `python3` process waits (one
+`probe_llm` does the same for the engine, last. `probe_kiosk` does it for the kiosk, after the backend wait: it waits for the unit, then one more `python3` process waits (one
 budget, `PAI_SELFCHECK_KIOSK_TIMEOUT`) until a browser process exists below the main process and the readiness file says ready, and
 reports each fact. The details of a failing `kiosk-active` or `kiosk-ready` end with what systemd reports for the unit (`ActiveState`, `SubState`, `Result`, `MainPID`, `ExecMainStatus`, `ExecMainCode`, `NRestarts`, from `systemctl show`) and the last 20 lines of the unit's journal (`journalctl -u <unit> -n 20 --no-pager -o cat`), lines joined by ` / ` and each cut to 160 characters, so the cause can be read from the console alone. Anything shaped like a credential in them (a run of 43 or more urlsafe base64 characters) is replaced by `[masked]` as a precaution; a call that fails says so in the text (`journalctl failed: ...`, `the journal of ... has no line`); each call is bounded to 20 s and made after the wait, so none stretches it. A detail is cut at 4000 characters (`DETAIL_LIMIT`). The journal is readable because the unit has `CAP_DAC_READ_SEARCH`; that has not been confirmed on a booted image. `no-secret-in-process-state` is its own program (it needs the backend's token and endpoint, and the whole process
 table), and `no-default-credentials` is plain bash. The three programs share one loader of a service's settings from its unit's
@@ -183,8 +184,8 @@ table), and `no-default-credentials` is plain bash. The three programs share one
 
 The script decides from the running system whether it is a live session (`is_live_session`: `boot=live` on the kernel command line, or
 the medium mounted at `/run/live/medium`; a command line that cannot be read counts as installed, which only adds checks). A live
-session runs the sixteen checks above and prints exactly those. An installed system (milestone M1.5, `docs/architecture/INSTALLER_DESIGN.md`)
-prints them and then two more, from the `INSTALLED_CHECKS` table, so a successful installed boot reports `RESULT|PASS|18/18`.
+session runs the checks above and prints exactly those. An installed system (milestone M1.5, `docs/architecture/INSTALLER_DESIGN.md`)
+prints them and then two more, from the `INSTALLED_CHECKS` table, so a successful installed boot reports `RESULT|PASS|21/21`.
 
 | Check | Passes when | Source and notes |
 |---|---|---|
@@ -205,10 +206,11 @@ test instead of differing silently from the real tool:
 | Simulated | How |
 |---|---|
 | `nft`, `modprobe`, `systemctl is-active`, `systemd-analyze security`, `id -u`, `stat -c %a` | Small `sh` fakes reading files in a state directory (`stat` answers from a per-file mode, because a Windows checkout has no real modes). `modprobe` only ever answers a dry run and logs every call; `systemd-analyze` prints the real report of the backend unit (`fixtures/systemd_analyze_security_backend.txt`) with the verdict a scenario chooses |
-| `systemctl show` | Answers only the properties asked for, from a per-unit file (`LoadState`, `ActiveState`, `User`, `MainPID`, `Environment`, `EnvironmentFiles`) for the backend and the kiosk unit; a unit can report `activating` for the first N calls, the command can fail, and a scenario can have something appear (a browser process, the readiness file) a few seconds after the script first asks about the unit |
-| `/proc`, `/etc`, `/proc/<pid>/{status,stat,comm,cmdline,environ}` | Files in a temporary tree: every simulated process has the five files, as the kernel shows them (NUL-separated argument list and environment). The default machine has init, the backend, an unrelated daemon holding one credential-shaped string that is no credential, and the kiosk's cage -> launcher -> Chromium tree; `/etc/shadow` holds only locked accounts |
+| `systemctl show` | Answers only the properties asked for, from a per-unit file (`LoadState`, `ActiveState`, `User`, `MainPID`, `Environment`, `EnvironmentFiles`) for the units of the backend, the kiosk and the engine; a unit can report `activating` for the first N calls, the command can fail, and a scenario can have something appear (a browser process, the readiness file) a few seconds after the script first asks about the unit |
+| `/proc`, `/etc`, `/proc/<pid>/{status,stat,comm,cmdline,environ}` | Files in a temporary tree: every simulated process has the five files, as the kernel shows them (NUL-separated argument list and environment). The default machine has init, the backend, an unrelated daemon holding one credential-shaped string that is no credential, the kiosk's cage -> launcher -> Chromium tree, and the engine in a network of its own; `/etc/shadow` holds only locked accounts |
 | The backend's and the kiosk's code | A copy of the real `backend/core/config.py` and of the real `kiosk/{config,errors,readiness}.py` under `/opt/pai` (the readiness file of the simulated kiosk is written by the kiosk's own `write_ready_file`). The simulated `python3` hides the repository's own editable install, so a missing app directory is a failure here as it would be on the image |
 | The backend service | A real HTTP server on a loopback port: `401` without credentials, `200` and the documented body (built by the backend's own `HealthResponse` model) with the right bearer token, or with a live session id as the `pai_session` cookie when the request has no `Authorization` header (as the backend's guard does); a scenario can make it answer anything else, drop connections, or stop |
+| The engine for AI models | A real server on a Unix socket where the script looks for it, answering `/health` and `/models` as the engine does without a model. The scenarios are therefore skipped on Windows, whose Python has no Unix sockets; the offline run covers them |
 
 Every simulated run also checks that the output never contains the backend's token, a live session id or the string that only looked like a credential. The `live-root` check always fails under the
 prefix (a simulated run can never report overall success), and passes in a scenario that runs without it.
@@ -224,38 +226,35 @@ Write `check_<what>()` in `security-selfcheck.sh` (print a one-line detail, retu
 explicitly instead of relying on `set -e`), add `<name>:check_<what>` to the `CHECKS` table **and to `REQUIRED_CHECKS` in
 `tests/end_to_end/selfcheck_output.py`** (`test_selfcheck_wiring.py` fails until both agree), teach the simulated machine to
 break it if it needs state the simulation lacks, and add scenarios for both outcomes to `tests/end_to_end/test_selfcheck_script.py`.
-Refresh the `serial_*.log` fixtures from a real boot of an ISO that has the check (see below), and run `shellcheck` on the script. A check that reads
+Refresh the `serial_*.log` fixtures from real boots of an ISO that has the check ([one command](#the-serial-log-fixtures)), and run `shellcheck` on the script. A check that reads
 another service's state through that service's own settings loader needs that code in the simulated machine (`selfcheck_sim.py` copies it from the repository).
 
 ### Regenerating the shipped-ruleset fixture
 
 `tests/end_to_end/fixtures/nft_ruleset_shipped.json` is what real `nft` (v1.1.3) printed after loading the shipped
 `nftables.conf`; one script scenario feeds it, with that file, through the `nft-default-drop` check, so the script's reading of nft's
-JSON is tested against the real thing. If a rule or a chain of `nftables.conf` changes, regenerate it. The rule for the kiosk's
-account needs that account, so the command creates it:
+JSON is tested against the real thing. If a rule or a chain of `nftables.conf` changes, regenerate it. The rules for the kiosk, the download
+service and the resolver need their accounts, so the command creates them:
 
 ```bash
 docker run --rm --cap-add NET_ADMIN -v "$PWD/os/security/rootfs/etc/nftables.conf:/t/nftables.conf:ro" \
-  debian:trixie-slim sh -c 'apt-get update -qq && apt-get install -y -qq nftables >/dev/null && useradd --system pai-ui && nft -f /t/nftables.conf && nft -j list ruleset' \
+  debian:trixie-slim sh -c 'apt-get update -qq && apt-get install -y -qq nftables >/dev/null && useradd --system pai-ui && useradd --system pai-download && useradd --system systemd-resolve && nft -f /t/nftables.conf && nft -j list ruleset' \
   > ruleset.json && mv ruleset.json tests/end_to_end/fixtures/nft_ruleset_shipped.json
 ```
 
 ### The serial-log fixtures
 
-`fixtures/serial_installed_all_pass.log` is `serial_all_pass.log` brought to an installed boot by hand: the two installed-only check lines
-(in the script's own wording), `RESULT|PASS|18/18`, a kernel line with `root=/dev/mapper/cryptroot` instead of `boot=live` and
-"Booting from Hard Disk". It is not a capture; replace it with one from the install test's `pai-e2e-last-installed-boot-bios.log`.
+`fixtures/serial_*.log` are what the parser tests read: excerpts of real console logs, with the harness's `<ESC>` / `<U+000D>` markers kept (`test_selfcheck_output.py` turns them back into
+the characters before parsing). `serial_all_pass.log` is a live boot, `serial_installed_all_pass.log` an installed system. Two more are made from the live one, because no real
+boot fails on demand: `serial_one_failure.log` has one failed check, `serial_no_result.log` ends in the middle. `serial_garbage.log` is boot noise with no self-check.
 
-`fixtures/serial_all_pass.log` is an excerpt of the saved console log (`pai-e2e-last-boot.log`) of one real boot of the ISO, with
-the checks passing; the harness's `<ESC>` / `<U+000D>` markers are kept, and `test_selfcheck_output.py` turns them back into
-the characters before parsing. `serial_one_failure.log` is that excerpt with one check line replaced by a failure and the summary
-changed to 15/16, and `serial_no_result.log` is that excerpt cut before the summary; `serial_garbage.log` is boot noise with no
-self-check. **The excerpt is from the boot that printed 12/12.** It was brought up to the 16 checks by hand: the four new check lines
-(in the script's own wording, with plausible numbers), the kiosk unit in the status stream (no getty on tty1), later timestamps (the
-self-check now waits for the kiosk) and the new memory default in the QEMU command line were composed around the captured lines. They
-have not been replaced by an excerpt of a boot with the kiosk yet, of which there have been many since. To refresh after a check is added: boot a rebuilt ISO (`python -m pytest -m e2e tests/end_to_end -s`), keep the
-head of the log, the status noise before the first check line, every `PAI-SELFCHECK` line, and the start of the shutdown, and
-check with `grep -i token` that the only mentions are the script's own wording (a test does this too).
+After a check was added, and the image that has it passed its boot test and its install test, make them again from the logs these left behind:
+
+```bash
+python -m tests.end_to_end.refresh_serial_fixtures
+```
+
+It keeps the head of a log, what stands before the first check, every `PAI-SELFCHECK` line, and the beginning of the shutdown. A test keeps the backend's token out of the files.
 
 ### Updating the pins
 
@@ -272,6 +271,28 @@ docker run --rm debian:trixie-slim grep -m1 snapshot.debian.org /etc/apt/sources
 Editing either value changes the Dockerfile's hash, so the next run builds a new image. Remove the old one with
 `docker image rm pai-e2e-qemu:<old tag>` when you no longer need it.
 
+## The engine for AI models on the image
+
+`tests/end_to_end/test_engine_iso.py` (marker `e2e`) shows more than the self-check can: that the engine on the image really runs a model, on a newer and on an old processor, and that there
+is no way out of its network. It boots the ISO twice, about two minutes each: once with everything QEMU can imitate (`-cpu max`) and once as a processor of 2006 (`-cpu core2duo`).
+
+The image is tested as it is; nothing is added to it. Two more disks carry a script and the [toy model](../architecture/LOCAL_AI_DESIGN.md#8-the-toy-model). They have no file system, and a
+disk without one is a file to Linux, so the kernel option `systemd.run="/usr/bin/python3 /dev/vda"` starts the script straight from the disk, as root, instead of the
+interface. `engine_guest.py` then puts the model among the models, has it loaded and asks it something, looks at what the model's process sees, and enters the network of
+the engine and of the model to try to reach this machine's own address. Every fact is a line `PAI-ENGINE|<name>|<value>` on the console; `engine_harness.py` compares them
+with what is expected, and a fact that is missing is a failure. The console is saved as `pai-e2e-last-engine-boot-<processor>.log` in the temporary directory.
+
+| Fact | Why it matters |
+|---|---|
+| `answer` | The toy model has one sentence. Any other answer means that the engine calculates wrongly on this processor |
+| `part for the processor` | The engine carries a part for each generation of processors and must take one that runs: `x64`, the oldest, on the processor of 2006, a newer one otherwise |
+| `processors left free` | One: with a thread on every processor the engine stands nearly still as soon as anything else needs one (`pai-llm-threads` in `os/llm`) |
+| `reached from the machine`, `... the engine`, `... the model` | Something listens on this machine's own address. It can be reached from the machine, which shows that the attempt works, and not from the two others |
+| `seen in /run`, `/var`, `/var/lib` | The model's process sees its connection and the models, and nothing of the other services |
+| `gate before anybody asks`, `... while somebody asks`, `... afterwards`, `the name was asked for in the network`, `a search without the internet` | The script asks the download service for models as the backend does. The gate in the firewall has to be shut, open for these two ports while the service runs, and shut again when it has ended by itself. For this boot QEMU tells the machine of a router and a name server, as any network does; they lead nowhere. The resolver has to learn of the name server, and the question for huggingface.co has to be seen on the network card: that shows the whole way out. The search then has to say that there is no connection, and must not hang |
+| `question in the log`, `answer to an unreadable question` | What a person asks must not end up in a log. The second question has half a character in it, as a file name from another system can have: the engine refuses it, and its own message about that quotes the question in full |
+| `broken`, `log of the engine` | Only when the script failed: where, and the last lines of the engine |
+
 ## Reading a failure
 
 The pytest failure message lists the problems and the last 80 console lines. The full console output of the latest boot is
@@ -283,7 +304,7 @@ saved to `pai-e2e-last-boot.log` in the operating system's temporary directory (
 | `no PAI-SELFCHECK output` and a normal boot log | The ISO boots but does not contain the self-check: it was built before the unit and script existed, or the hook did not run. Rebuild the ISO. Check `dist/` holds the ISO you meant (`PAI_ISO` overrides) |
 | `no PAI-SELFCHECK output` and the log ends with `BOOT FAILED!` / `Unable to find a medium containing a live file system` / `Rebooting automatically due to panic= boot argument` | live-boot could not find the squashfs on the medium: a media layout or squashfs path problem, not the self-check. The guest rebooted and QEMU exited, so this ends in about two minutes instead of the timeout |
 | `no PAI-SELFCHECK output` and the log stops early | The guest hung or crashed before userspace; read the kernel and initrd messages. Under TCG a slow boot is normal, a stall is not |
-| `the boot timed out` | Nothing finished within `PAI_BOOT_TIMEOUT`; the last console lines show where it was. Raise the limit before assuming a hang |
+| `the boot timed out` | Nothing finished within `PAI_BOOT_TIMEOUT`; the last console lines show where it was. Time the computer spent asleep counts too. Raise the limit before assuming a hang |
 | `required check(s) missing from the output: ...` | The run printed some checks but not all that this harness expects. The usual cause is an ISO built from an older `security-selfcheck.sh` (rebuild it); the other is console output that was lost |
 | `backend-active FAILED: pai-backend.service is ...` (with the other `backend-*` checks failing too) | The backend never became active within the wait (`failed`: read its journal; `activating`: it is slow under emulation; `not installed`: the image lacks the unit). The other `backend-*` checks then report that they were not asked |
 | `backend-active FAILED: ... is not ready` | The unit is active but its port does not accept a connection or its token file is missing or empty: the service is crashing, still starting, or listening somewhere else than its settings say |
@@ -310,10 +331,9 @@ saved to `pai-e2e-last-boot.log` in the operating system's temporary directory (
 
 The first findings came from booting the ISO that was in `dist/` when the self-check was written, with the unit, script and
 hook applied to a copy of its root filesystem (six checks then). The ISO built after that carried all of it and booted to
-`RESULT|PASS|12/12` through this harness; the serial fixtures of the parser tests come from that boot (see
-[the serial-log fixtures](#the-serial-log-fixtures)). The four checks added with the kiosk (`kiosk-active`, `kiosk-ready`,
+`RESULT|PASS|12/12` through this harness. The four checks added with the kiosk (`kiosk-active`, `kiosk-ready`,
 `no-secret-in-process-state`, `no-default-credentials`) and the live-config component that locks the live login work on the booted
-image too: it reports `RESULT|PASS|16/16`, and an installed system 18/18.
+image too, and so do the three for the engine for AI models: a live boot reports `RESULT|PASS|19/19`, an installed system 21/21.
 
 - **`no-external-listeners` failed because of systemd-resolved's LLMNR responder (fixed in the image).** `systemd-resolved`
   listened on `0.0.0.0:5355` and `[::]:5355` (TCP and UDP) although `20-wired.network` sets `LLMNR=no` per link: the global
@@ -364,8 +384,8 @@ What this does **not** cover:
   others (`10-pai-no-login-prompts.conf`), and the serial console asks for a login that no password opens; nothing in the boot test
   examines the other terminals. live-config has its own switch for it (`noautologin`, as `live-config.noautologin` on the kernel
   command line); the image's boot options do not set it, and its effect was not checked here.
-- The harness never logs in and never sends input (QEMU's stdin is `/dev/null`); the guest has no outside network (`restrict=on`,
-  `--network none`) and its firewall drops everything inbound, so the only way in is a console that exists only inside the
+- The harness never logs in and never sends input (QEMU's stdin is `/dev/null`); the guest has no outside network (`restrict=on`, but for the
+  test of the engine, and `--network none`) and its firewall drops everything inbound, so the only way in is a console that exists only inside the
   container.
 - It says nothing about the *installed* system, which must have no default credentials either: that system's own self-check looks at them
   (the install test, [INSTALL_TESTING](INSTALL_TESTING.md)).

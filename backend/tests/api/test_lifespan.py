@@ -18,6 +18,7 @@ from backend.core.config import DATA_DIR_MODE, Settings, load_settings
 from backend.core.logging import redact_text
 from backend.database import migrate
 from backend.tests.api.support import PORT, client_for
+from backend.tests.settings_support import settings_environment
 
 StartApp = Callable[[], AbstractContextManager[TestClient]]
 posix_only = pytest.mark.skipif(os.name != "posix", reason="POSIX file modes and symlink semantics")
@@ -25,18 +26,6 @@ posix_only = pytest.mark.skipif(os.name != "posix", reason="POSIX file modes and
 
 def _bearer(token: str) -> dict[str, str]:
     return {"Authorization": f"Bearer {token}"}
-
-
-def _environment(tmp_path: Path, **extra: str) -> dict[str, str]:
-    return {
-        "PAI_PORT": str(PORT),
-        "PAI_DATA_DIR": str(tmp_path / "state"),
-        "PAI_TOKEN_FILE": str(tmp_path / "runtime" / "token"),
-        "PAI_ENDPOINT_FILE": str(tmp_path / "runtime" / "endpoint"),
-        "PAI_STATIC_DIR": str(tmp_path / "ui"),
-        "PAI_INSTALL_SOCKET": str(tmp_path / "runtime" / "install.sock"),
-        **extra,
-    }
 
 
 # ------------------------------------------------------------------ token lifecycle
@@ -87,7 +76,7 @@ def test_endpoint_file_holds_exactly_the_url_the_service_listens_on(client: Test
 
 
 def test_an_ipv6_endpoint_is_written_with_brackets_around_the_address(tmp_path: Path) -> None:
-    settings = load_settings(_environment(tmp_path, PAI_HOST="::1"))
+    settings = load_settings(settings_environment(tmp_path, PAI_PORT=str(PORT), PAI_HOST="::1"))
     with client_for(create_app(settings)):
         assert settings.endpoint_file.read_bytes() == f"http://[::1]:{PORT}".encode("ascii")
 
@@ -137,7 +126,9 @@ def test_a_failed_publication_keeps_the_previous_endpoint_whole_and_leaves_no_te
         raise OSError("disk went away")
 
     monkeypatch.setattr("backend.api.auth.os.replace", broken_replace)
-    other_port = load_settings(_environment(tmp_path, PAI_PORT=str(PORT + 1)))  # a start that would write other content
+    other_port = load_settings(
+        settings_environment(tmp_path, PAI_PORT=str(PORT + 1))
+    )  # a start that would write other content
     with pytest.raises(OSError, match="disk went away"), client_for(create_app(other_port)):
         pytest.fail("the app must not start")
     assert settings.endpoint_file.read_bytes() == previous  # never half-written, never replaced

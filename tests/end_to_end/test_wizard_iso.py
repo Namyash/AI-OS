@@ -10,7 +10,10 @@ person does, typing on the guest's keyboard and reading its screen (tests/end_to
 disk, names the account, types the passphrase twice and the disk's name, waits through the installation, shows the
 recovery key, confirms it and presses "Restart now". Then the installed disk is booted and must unlock with that
 passphrase, as a person would (on the screen: the wizard adds no serial console to the installed kernel line), and
-show the assistant. A screenshot of every page is kept (not the ones that show the recovery key and the unlock prompt).
+show the assistant. In its drive lies a disc with models (models_disc.py): on the page of the models one is brought in,
+and three that must not come in do not. The person uses it and asks it something. After another start it is loaded again
+by itself and answers, and the first conversation is still there. The machine has no way to the internet in all of this.
+A screenshot of every page is kept (not the ones that show the recovery key and the unlock prompt).
 
 The passphrase is random per run and never printed. Variables, defaults and how to read a failure:
 docs/development/INSTALL_TESTING.md.
@@ -35,6 +38,7 @@ from tests.end_to_end.boot_harness import (
 )
 from tests.end_to_end.install_harness import SCREENSHOT_DIR, InstallConfig, InstallSession, StepResult
 from tests.end_to_end.install_plan import Secret
+from tests.end_to_end.models_disc import write_models_disc
 
 pytestmark = pytest.mark.e2e
 
@@ -88,23 +92,38 @@ def test_the_wizard_installs_the_iso_and_the_guest_restarts(wizard: StepResult) 
         _fail("the wizard run did not install the system:", wizard)
 
 
-def test_the_system_the_wizard_installed_unlocks_with_its_passphrase_and_shows_the_assistant(
-    session: InstallSession, wizard: StepResult
+def test_the_system_the_wizard_installed_unlocks_brings_in_a_model_and_answers_with_it(
+    session: InstallSession, wizard: StepResult, tmp_path: Path
 ) -> None:
     """A person's first start: the unlock prompt is on the screen (the wizard adds no serial console to the kernel
-    line), the passphrase typed in the wizard opens the disk, and what comes up is the assistant, not the installer."""
+    line), the passphrase typed in the wizard opens the disk, and what comes up is the assistant, not the installer.
+    From there it goes on to the models and back: the drive, the store, the engine and the pages are the real ones."""
     if wizard.problems:
         _fail("the wizard run did not install the system, so there is nothing to boot:", wizard)
-    result = session.boot_installed_by_screen()
+    write_models_disc(tmp_path / "models.iso")
+    result = session.boot_installed_by_screen(tmp_path / "models.iso")
     print(f"installed boot console log: {result.log}")
     if result.problems:
         _fail("the system installed through the wizard did not start up for a person at the screen:", result)
 
 
+def test_after_a_restart_the_model_answers_again_and_the_conversation_is_still_there(
+    session: InstallSession, wizard: StepResult
+) -> None:
+    if wizard.problems:
+        _fail("the wizard run did not install the system, so there is nothing to boot:", wizard)
+    result = session.boot_installed_again()
+    print(f"console log of the next boot: {result.log}")
+    if result.problems:
+        _fail("after a restart the system was not as the person had left it:", result)
+
+
 def test_a_screenshot_of_every_page_was_kept(session: InstallSession, wizard: StepResult) -> None:
-    session.keep_screenshots()  # after the installed boot, so its pictures are included (and kept when it failed)
+    session.keep_screenshots()  # after the installed boots, so their pictures are included (and kept when one failed)
     names = {path.name for path in SCREENSHOT_DIR.glob("*.png")}
-    for stage in ("01-disk", "02-account", "03-passphrase", "04-review", "05-installing", "07-restart"):
+    wizards = ("01-disk", "02-account", "03-passphrase", "04-review", "05-installing", "07-restart")
+    models = ("02-assistant", "03-models", "04-damaged", "05-brought-in", "06-in-use", "07-talk", "08-answer")
+    for stage in (*wizards, *(f"installed-{stage}" for stage in models), "again-02-talk", "again-03-earlier"):
         assert f"{stage}.png" in names, f"no screenshot of the {stage} page was kept: {sorted(names)}"
     assert not any("recovery-key" in name or "unlock" in name for name in names), (
         "the pages that show the recovery key and the typed passphrase must not be kept"

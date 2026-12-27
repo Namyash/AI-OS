@@ -1,27 +1,27 @@
-import { act, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import { App } from './App';
 import type { FetchLike } from './services/api-client';
-import { HEALTH_BODY, hangingFetch, jsonResponse, makeClient, unauthorizedResponse } from './test/fakes';
+import type { Assistant } from './services/assistant';
+import { FAILED, LOADING, NONE, READY, UNAVAILABLE } from './test/assistant-fakes';
+import { fakeBackend } from './test/conversation-fakes';
+import { hangingFetch, jsonResponse, makeClient, unauthorizedResponse } from './test/fakes';
 import { fakeInstallBackend } from './test/install-fakes';
+import { fakeModelStore, model } from './test/models-fakes';
 
 function renderApp(fetch: FetchLike) {
   return render(<App client={makeClient(fetch)} />);
 }
 
-/** An installed system whose backend is up: there is no installer to ask. */
-const healthy: FetchLike = async (url) =>
-  jsonResponse(new URL(url).pathname === '/v1/install/state' ? { available: false } : HEALTH_BODY);
-
-/** The page of an installed system, once it knows that it is one. */
-async function renderInstalledSystem(): Promise<HTMLElement> {
-  renderApp(healthy);
+/** The page of an installed system without a model, or with one, once it knows that it is one. */
+async function renderInstalledSystem(assistant: Assistant = NONE): Promise<HTMLElement> {
+  renderApp(fakeBackend({ assistant }).fetch);
   return screen.findByRole('main', { name: 'Conversation' });
 }
 
 describe('App shell: truthful state', () => {
   it('shows the backend as connected, with its version, once /health answers', async () => {
-    renderApp(healthy);
+    renderApp(fakeBackend().fetch);
 
     expect(await screen.findByText('Backend connected')).toBeInTheDocument();
     expect(screen.getByText('Version 0.0.1')).toBeInTheDocument();
@@ -52,15 +52,13 @@ describe('App shell: truthful state', () => {
       ),
     ).toBeInTheDocument();
     expect(screen.queryByText('Backend connected')).not.toBeInTheDocument();
-    // A 401 is not hammered: one health check and one question to the installer; the next ones come much later.
+    // A 401 is not hammered: every question is asked once; the next ones come much later.
     const asked = fetch.mock.calls.map(([url]) => new URL(url).pathname);
-    expect(asked.filter((path) => path === '/health')).toHaveLength(1);
-    expect(asked.filter((path) => path === '/v1/install/state')).toHaveLength(1);
-    expect(asked).toHaveLength(2);
+    expect(asked.sort()).toEqual(['/health', '/v1/assistant', '/v1/install/state']);
   });
 
   it('labels the network state as reported by the browser and follows it', async () => {
-    renderApp(healthy);
+    renderApp(fakeBackend().fetch);
     expect(screen.getByText('Browser reports online')).toBeInTheDocument();
 
     act(() => {
@@ -72,18 +70,28 @@ describe('App shell: truthful state', () => {
     await screen.findByText('Backend connected'); // let the pending health check settle inside act
   });
 
-  it('says "No model loaded" in the header, with the reason', () => {
-    renderApp(healthy);
-
+  it.each<[Assistant, string]>([
+    [NONE, 'No model loaded'],
+    [LOADING, 'Loading Toy model'],
+    [READY, 'Toy model'],
+    [FAILED, 'Model failed There was not enough memory for it.'],
+    [UNAVAILABLE, 'No model loaded The engine does not answer.'],
+  ])('says in the header how the model is, with the reason where there is one: %j', async (assistant, words) => {
+    renderApp(fakeBackend({ assistant }).fetch);
     const header = within(screen.getByRole('banner'));
     expect(header.getByRole('heading', { level: 1, name: 'Private AI OS' })).toBeInTheDocument();
-    expect(header.getByText('No model loaded')).toBeInTheDocument();
-    expect(header.getByText('Model support is not part of this build yet.')).toBeInTheDocument();
+    const state = header.getByRole('status');
+    expect(state).toHaveTextContent('Looking for the model');
+
+    await screen.findByRole('main', { name: 'Conversation' });
+    // The same live region, so a screen reader hears of the change.
+    expect(header.getByRole('status')).toBe(state);
+    expect(state.textContent?.trim()).toBe(words);
   });
 });
 
 describe('App shell: before the backend has said what this system is', () => {
-  it('claims neither: not that the assistant is missing, and not that there is something to install', async () => {
+  it('claims neither: not that a model is missing, and not that there is something to install', async () => {
     const backend = fakeInstallBackend();
     let answer = () => {};
     const slow: FetchLike = async (url, init) => {
@@ -99,7 +107,7 @@ describe('App shell: before the backend has said what this system is', () => {
     expect(await screen.findByText('Backend connected')).toBeInTheDocument();
     const main = screen.getByRole('main', { name: 'Starting' });
     expect(main).toHaveTextContent('Starting. On a slow computer this takes a moment.');
-    expect(document.body.textContent).not.toMatch(/assistant is not available|install/i);
+    expect(document.body.textContent).not.toMatch(/choose a model|install/i);
 
     answer();
     expect(await screen.findByRole('main', { name: 'Installation' })).toBeInTheDocument();
@@ -117,6 +125,32 @@ describe('App shell: before the backend has said what this system is', () => {
 
     expect(screen.getByRole('main', { name: 'Starting' })).toBeInTheDocument();
     expect(await screen.findByRole('main', { name: 'Installation' })).toBeInTheDocument();
+  });
+});
+
+describe('App shell: before the backend has said which model is loaded', () => {
+  it('does not claim that there is none', async () => {
+    const backend = fakeBackend();
+    let answer = () => {};
+    backend.answers['GET /v1/assistant'] = async () => {
+      await new Promise<void>((resolve) => {
+        answer = resolve;
+      });
+      return jsonResponse(READY);
+    };
+    renderApp(backend.fetch);
+
+    expect(await screen.findByText('Backend connected')).toBeInTheDocument();
+    expect(screen.getByRole('main', { name: 'Starting' })).toBeInTheDocument();
+    answer();
+    expect(await screen.findByRole('heading', { level: 2, name: 'Talk to Toy model' })).toBeInTheDocument();
+  });
+
+  it('does not wait for it without end', async () => {
+    const backend = fakeBackend();
+    backend.answers['GET /v1/assistant'] = () => Promise.reject(new TypeError('Failed to fetch'));
+    renderApp(backend.fetch);
+    expect(await screen.findByRole('heading', { level: 2, name: 'Choose a model to begin' })).toBeInTheDocument();
   });
 });
 
@@ -155,25 +189,20 @@ describe('App shell: the install wizard', () => {
 });
 
 describe('App shell: conversation and composer', () => {
-  it('says in the conversation area that the assistant is not available yet, and why', async () => {
-    await renderInstalledSystem();
+  it.each([NONE, READY])(
+    'promises no guarantee that no test exercises yet, when the assistant is $state',
+    async (assistant) => {
+      await renderInstalledSystem(assistant);
 
-    const main = within(screen.getByRole('main', { name: 'Conversation' }));
-    expect(main.getByRole('heading', { level: 2, name: 'The assistant is not available yet.' })).toBeInTheDocument();
-    expect(main.getByText(/no model to talk to/)).toBeInTheDocument();
-  });
+      // Approvals, memory and encryption are not built, and what runs where is not shown. Wording like this may appear once
+      // the feature exists and a test exercises it (THREAT_MODEL section 3, PHASE1_PLAN definition of done), not before.
+      const unbuiltGuarantees = /approv|cloud|stored|memory|encrypt|locally|\bsecure|\bsafe\b|\bprivate data/i;
+      const visibleText = document.body.textContent ?? '';
 
-  it('promises no guarantee that this build does not have: approvals, where data lives, what runs where', async () => {
-    await renderInstalledSystem();
-
-    // There is no approval flow, storage, memory or model runtime yet. Wording like this may appear once the feature
-    // exists and a test exercises it (THREAT_MODEL section 3, PHASE1_PLAN definition of done), not before.
-    const unbuiltGuarantees = /approv|cloud|stored|memory|encrypt|locally|\bsecure|\bsafe\b|\bprivate data/i;
-    const visibleText = document.body.textContent ?? '';
-
-    expect(visibleText).not.toMatch(unbuiltGuarantees);
-    expect(visibleText).toContain('The assistant is not available yet.'); // the page was rendered and read
-  });
+      expect(visibleText).not.toMatch(unbuiltGuarantees);
+      expect(visibleText).toMatch(/Choose a model to begin|Talk to Toy model/); // the page was rendered and read
+    },
+  );
 
   it('disables the message box and the send button and shows why', async () => {
     await renderInstalledSystem();
@@ -204,7 +233,8 @@ describe('App shell: conversation and composer', () => {
 
     expect(screen.queryByRole('navigation')).not.toBeInTheDocument();
     expect(screen.queryAllByRole('link')).toHaveLength(0);
-    expect(screen.getAllByRole('button').map((button) => button.textContent)).toEqual(['Send']);
+    const buttons = screen.getAllByRole('button').map((button) => button.textContent);
+    expect(buttons).toEqual(['Models', 'Send', 'Earlier conversations']);
     expect(screen.getAllByRole('textbox')).toHaveLength(1);
   });
 
@@ -214,5 +244,47 @@ describe('App shell: conversation and composer', () => {
     expect(screen.getByRole('banner')).toBeInTheDocument();
     expect(screen.getByRole('main')).toBeInTheDocument();
     expect(screen.getByRole('region', { name: 'System status' })).toBeInTheDocument();
+  });
+});
+
+describe('App shell: the page of the models', () => {
+  it('is opened from the conversation, and leads back to where the first Tab reaches it again', async () => {
+    const store = fakeModelStore({ models: [model()] });
+    store.answers['GET /v1/assistant'] = () => jsonResponse(NONE);
+    renderApp(store.fetch);
+    fireEvent.click(await screen.findByRole('button', { name: 'Models' }));
+
+    expect(screen.getByRole('main', { name: 'Models' })).toBeInTheDocument();
+    expect(screen.queryByRole('main', { name: 'Conversation' })).not.toBeInTheDocument();
+    expect(await screen.findByRole('button', { name: 'Delete Llama 3.2 3B' })).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Back' }));
+    expect(screen.getByRole('main', { name: 'Conversation' })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { level: 2, name: 'Choose a model to begin' })).toHaveFocus();
+  });
+
+  it('loads a model, which the header and the conversation follow, until one can write', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const store = fakeModelStore({ models: [model()] });
+    let assistant = NONE;
+    store.answers['GET /v1/assistant'] = () => jsonResponse(assistant);
+    store.answers['POST /v1/assistant'] = () => {
+      assistant = { ...LOADING, model: { file: 'llama.gguf', name: 'Llama 3.2 3B' } };
+      return jsonResponse(assistant, 202);
+    };
+    renderApp(store.fetch);
+    const header = within(screen.getByRole('banner'));
+    fireEvent.click(await screen.findByRole('button', { name: 'Models' }));
+    fireEvent.click(await screen.findByRole('button', { name: /^Use Llama 3\.2 3B/ }));
+    expect(await header.findByText('Loading Llama 3.2 3B')).toBeInTheDocument();
+    expect(store.bodies).toEqual([{ file: 'llama.gguf' }]);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Back' }));
+    expect(screen.getByRole('heading', { level: 2, name: 'Loading Llama 3.2 3B' })).toHaveFocus();
+    assistant = { ...assistant, state: 'ready' };
+    await act(() => vi.advanceTimersByTimeAsync(1_000));
+    expect(header.getByText('Llama 3.2 3B')).toBeInTheDocument();
+    expect(screen.getByRole('textbox', { name: 'Message' })).toHaveFocus();
+    vi.useRealTimers();
   });
 });

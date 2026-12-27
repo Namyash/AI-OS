@@ -11,7 +11,7 @@ RUN apt-get update \
     && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
         python3 python3-fastapi python3-httpx python3-pydantic python3-pytest python3-pytest-cov python3-uvicorn \
         python3-yaml python3-numpy python3-pil nodejs npm \
-        nftables shellcheck systemd \
+        nftables shellcheck systemd genisoimage xorriso \
     && rm -rf /var/lib/apt/lists/* \
     && useradd --create-home tester
 

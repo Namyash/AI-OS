@@ -185,7 +185,7 @@ trees, `index.html` required in the frontend build. The builder image gains Debi
 |---|---|---|
 | Unit tests (fake HTTP backend, fake Chromium on the real pipe protocol) | `python -m pytest -q kiosk` | Part of `scripts/test/run-offline.sh`; the numbers of the last run are in [DEVELOPMENT_STATUS](../../DEVELOPMENT_STATUS.md). On Windows about 60 are skipped (POSIX only: spawn, profile modes, launcher subprocesses) |
 | Image policy: units, packages, assembly, build scripts | `python -m pytest -q tests/security` | The same |
-| Integration, no virtual machine | `bash kiosk/tests/integration/run.sh` | RESULT PASS (19 checks, 2026-12-24), 162 s of which most are `apt` |
+| Integration, no virtual machine | `bash kiosk/tests/integration/run.sh` | RESULT PASS (19 checks, 2026-12-26), 162 s of which most are `apt` |
 | Mutation check on a scratch copy | (not committed; described below) | 33 of 35 killed at first; the 2 survivors were weak tests, strengthened, then killed: 35 of 35 |
 
 `kiosk/tests/` plays the backend with a real HTTP server and Chromium with `fake_chromium.py`, started exactly like the real

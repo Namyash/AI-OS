@@ -35,7 +35,7 @@ describe('the time the installer may take', () => {
   }
 
   it('is shorter for the backend than for the page, so an answer on its way is not thrown away', () => {
-    const backend = numberIn(['backend', 'core', 'install_helper.py'], /^DEFAULT_TIMEOUT_SECONDS = ([\d.]+)/m);
+    const backend = numberIn(['backend', 'core', 'helper.py'], /^DEFAULT_TIMEOUT_SECONDS = ([\d.]+)/m);
     const page = numberIn(
       ['frontend', 'src', 'services', 'install.ts'],
       /^export const INSTALL_TIMEOUT_MS = ([\d_]+)/m,

@@ -34,8 +34,8 @@ RESULT_NAME = "RESULT"
 # script examined the real system, the backend service (running, unprivileged, loopback only, refusing anonymous
 # requests, answering an authenticated one, and sandboxed to within a measured exposure), the kiosk (running as its
 # own account with Chromium below it, and reporting through its readiness file that the shell rendered and the backend
-# is connected), that no process holds a live credential in its argument list or environment, and that no account has a
-# password that ships in the image.
+# is connected), the engine for AI models (answering, without a network, unprivileged), that no process holds a live
+# credential in its argument list or environment, and that no account has a password that ships in the image.
 # test_selfcheck_wiring.py keeps this list equal to the CHECKS table of
 # os/security/rootfs/usr/lib/pai/security-selfcheck.sh, so a check can be neither added nor dropped silently.
 REQUIRED_CHECKS: tuple[str, ...] = (
@@ -53,6 +53,9 @@ REQUIRED_CHECKS: tuple[str, ...] = (
     "backend-sandbox-exposure",
     "kiosk-active",
     "kiosk-ready",
+    "llm-answers",
+    "llm-no-network",
+    "llm-unprivileged",
     "no-secret-in-process-state",
     "no-default-credentials",
 )

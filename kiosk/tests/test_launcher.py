@@ -249,7 +249,7 @@ def test_a_browser_that_exits_at_once_fails_the_run(rig: Rig) -> None:
     rig.publish()
     run = rig.launch()
     assert run.wait() == EXIT_FAILURE
-    assert "exited unexpectedly (status 3)" in run.log or "closed the DevTools pipe" in run.log
+    assert "exited unexpectedly (status 3)" in run.log
     assert not rig.ready_file.exists(), "it never reached a page: there is nothing to record"
 
 

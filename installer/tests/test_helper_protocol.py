@@ -1,4 +1,4 @@
-"""The wire protocol: a closed set of operations, strict fields, answers that never repeat the request."""
+"""What the wizard may ask for: six operations with strict fields. (The protocol itself: helper_service/tests.)"""
 
 from __future__ import annotations
 
@@ -9,59 +9,28 @@ from typing import Any
 
 import pytest
 
-from installer.helper import errors
-from installer.helper.errors import HelperError
-from installer.helper.protocol import MAX_REQUEST_BYTES, OPERATIONS, Dispatcher, parse_request
+from helper_service import errors
+from helper_service.protocol import parse_request
+from helper_service.tests.support import answer, request
+from installer.helper.protocol import dispatcher_for, operations
 from installer.tests.fakes import GIB, FakeSystem
 from installer.tests.helper_support import START_ARGUMENTS, FakeLauncher, make_job, wait_for_phase
 from installer.tests.support import PASSPHRASE, RECOVERY_TEXT
 
 
-def request(op: str, **fields: Any) -> bytes:
-    return json.dumps({"op": op, **fields}).encode()
+def refusal(raw: bytes) -> dict[str, str]:
+    reply = answer(dispatcher_for(make_job()[0]), raw)
+    assert reply["ok"] is False and reply["error"]["code"] == errors.BAD_REQUEST
+    return reply["error"]
 
 
-def answer(dispatcher: Dispatcher, raw: bytes) -> dict[str, Any]:
-    reply = dispatcher.handle(raw)
-    assert reply.endswith(b"\n") and reply.count(b"\n") == 1, "exactly one line"
-    return json.loads(reply)
-
-
-def bad_request(raw: bytes) -> HelperError:
-    with pytest.raises(HelperError) as caught:
-        parse_request(raw)
-    assert caught.value.code == errors.BAD_REQUEST
-    return caught.value
-
-
-# ------------------------------------------------------------------------------------------------ parsing
-def test_every_operation_parses_with_exactly_its_fields() -> None:
-    assert set(OPERATIONS) == {"state", "disks", "start", "recovery-key", "acknowledge", "reboot"}
-    for op in OPERATIONS:
+# ------------------------------------------------------------------------------------------------ asking
+def test_every_operation_takes_exactly_its_fields() -> None:
+    offered = operations(make_job()[0])
+    assert set(offered) == {"state", "disks", "start", "recovery-key", "acknowledge", "reboot"}
+    for op in offered:
         fields = START_ARGUMENTS if op == "start" else {}
-        assert parse_request(request(op, **fields)) == (op, fields)
-
-
-@pytest.mark.parametrize(
-    "raw",
-    [
-        b"",
-        b"not json",
-        b"[]",
-        b'"state"',
-        b"{}",
-        b'{"op": 1}',
-        b'{"op": "format-everything"}',
-        b'{"op": "state", "extra": 1}',
-        b'{"op": "start"}',
-        b"\xff\xfe",
-        b"[" * 16_000,
-        b'{"op": "start", "size_bytes": ' + b"9" * 5_000 + b"}",
-    ],
-)
-def test_malformed_requests_are_refused_without_echoing_them(raw: bytes) -> None:
-    error = bad_request(raw)
-    assert raw.decode("latin-1") not in error.message or raw == b""
+        assert parse_request(request(op, **fields), offered) == (op, fields)
 
 
 @pytest.mark.parametrize(
@@ -87,24 +56,20 @@ def test_malformed_requests_are_refused_without_echoing_them(raw: bytes) -> None
     ],
 )
 def test_start_fields_are_checked_for_type_and_size_before_anything_looks_at_them(overrides: dict[str, Any]) -> None:
-    bad_request(request("start", **{**START_ARGUMENTS, **overrides}))
+    refusal(request("start", **{**START_ARGUMENTS, **overrides}))
 
 
 def test_a_start_with_a_missing_or_extra_field_is_refused() -> None:
     missing = {key: value for key, value in START_ARGUMENTS.items() if key != "hostname"}
-    assert "hostname" in bad_request(request("start", **missing)).message
-    bad_request(request("start", **START_ARGUMENTS, target="/dev/sda"))
-    bad_request(request("start", **START_ARGUMENTS, after="reboot"))
-
-
-def test_a_request_over_the_size_limit_is_refused() -> None:
-    bad_request(b"x" * (MAX_REQUEST_BYTES + 1))
+    assert "hostname" in refusal(request("start", **missing))["message"]
+    refusal(request("start", **START_ARGUMENTS, target="/dev/sda"))
+    refusal(request("start", **START_ARGUMENTS, after="reboot"))
 
 
 # ------------------------------------------------------------------------------------------------ answers
 def test_state_and_disks_answer_with_the_jobs_data() -> None:
     job, _, _ = make_job()
-    dispatcher = Dispatcher(job)
+    dispatcher = dispatcher_for(job)
     state = answer(dispatcher, request("state"))
     assert state["ok"] is True and state["result"]["phase"] == "idle"
     disks = answer(dispatcher, request("disks"))["result"]["disks"]
@@ -113,7 +78,7 @@ def test_state_and_disks_answer_with_the_jobs_data() -> None:
 
 def test_a_refusal_carries_its_code_and_reason_but_never_the_passphrase(log_buffer: io.StringIO) -> None:
     job, _, _ = make_job()
-    dispatcher = Dispatcher(job)
+    dispatcher = dispatcher_for(job)
     reply = answer(dispatcher, request("start", **{**START_ARGUMENTS, "confirm_name": "sdb"}))
     assert reply["ok"] is False
     assert reply["error"]["code"] == errors.REFUSED and reply["error"]["reason"] == "confirmation-mismatch"
@@ -123,7 +88,7 @@ def test_a_refusal_carries_its_code_and_reason_but_never_the_passphrase(log_buff
 def test_the_full_flow_through_the_protocol() -> None:
     system, looked = FakeSystem.live_machine(), threading.Event()
     job, _, _ = make_job(system, FakeLauncher(system, gate=looked))
-    dispatcher = Dispatcher(job)
+    dispatcher = dispatcher_for(job)
     started = answer(dispatcher, request("start", **START_ARGUMENTS))
     assert started["ok"] is True and started["result"]["phase"] == "running"
     looked.set()  # without this the fake engine may have finished before the answer is made up
@@ -137,7 +102,7 @@ def test_the_full_flow_through_the_protocol() -> None:
 
 
 def test_a_wrong_phase_operation_is_reported_as_such() -> None:
-    dispatcher = Dispatcher(make_job()[0])
+    dispatcher = dispatcher_for(make_job()[0])
     for op in ("recovery-key", "acknowledge", "reboot"):
         assert answer(dispatcher, request(op))["error"]["code"] == errors.WRONG_PHASE
 
@@ -149,14 +114,14 @@ def test_a_bug_answers_internal_and_says_nothing_else(log_buffer: io.StringIO) -
         raise RuntimeError(f"secret detail {PASSPHRASE}")
 
     job.state = explode  # type: ignore[method-assign]
-    reply = answer(Dispatcher(job), request("state"))
+    reply = answer(dispatcher_for(job), request("state"))
     assert reply == {"ok": False, "error": {"code": errors.INTERNAL, "message": "the helper failed"}}
     assert "secret detail" not in json.dumps(reply)
 
 
 def test_the_request_body_is_never_logged(log_buffer: io.StringIO) -> None:
     job, _, _ = make_job()
-    dispatcher = Dispatcher(job)
+    dispatcher = dispatcher_for(job)
     answer(dispatcher, request("start", **{**START_ARGUMENTS, "size_bytes": 1 * GIB}))
     answer(dispatcher, request("start", **{**START_ARGUMENTS, "passphrase": "x" * 3000}))
     log = log_buffer.getvalue()
@@ -165,7 +130,7 @@ def test_the_request_body_is_never_logged(log_buffer: io.StringIO) -> None:
 
 
 def test_every_operation_is_logged_but_the_question_the_page_asks_every_second(log_buffer: io.StringIO) -> None:
-    dispatcher = Dispatcher(make_job()[0])
+    dispatcher = dispatcher_for(make_job()[0])
     for _ in range(100):
         assert answer(dispatcher, request("state"))["ok"] is True
     answer(dispatcher, request("disks"))

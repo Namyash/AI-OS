@@ -381,11 +381,17 @@ class InstallSession:
         )
         return StepResult(outcome, problems, save_log("wizard", outcome.output))
 
-    def boot_installed_by_screen(self) -> StepResult:
+    def boot_installed_by_screen(self, models_disc: Path | None = None) -> StepResult:
         """Boot the installed disk through its own GRUB, type the passphrase at the unlock prompt on its screen and wait
         for the assistant's page. The installed kernel line has no serial console (the wizard adds none), so the screen
-        is where the prompt and the result are."""
-        return self._drive_by_screen("installed", ["boot-installed", *machine_args(self.config.boot)])
+        is where the prompt and the result are. With a disc in the drive a model is brought in from it, and used."""
+        disc = ["--disc", IN_CONTAINER_ISO] if models_disc is not None else []
+        arguments = ["boot-installed", *machine_args(self.config.boot), *disc]
+        return self._drive_by_screen("installed", arguments, iso=models_disc)
+
+    def boot_installed_again(self) -> StepResult:
+        """The next start after the one with the disc: the model has to be there again, and the conversation too."""
+        return self._drive_by_screen("again", ["boot-installed", *machine_args(self.config.boot), "--again"])
 
     def start_from_menu(self, iso: Path, firmware: str) -> StepResult:
         """Start `iso` from the optical drive through the boot loader that is on it (`firmware`: bios or uefi), press

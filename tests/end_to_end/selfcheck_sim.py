@@ -14,6 +14,7 @@ kiosk are simulated as well:
 * `FakeBackend` is a real HTTP server on a loopback port that answers GET /health the way the backend does (401 without
   credentials, 200 and the documented body with the bearer token, or with a live session id as the pai_session cookie),
   so the requests really travel over a socket;
+* `FakeEngine` answers as the engine for AI models does, on a real Unix socket at the place the script asks;
 * /etc/shadow, and its mode (the fake `stat` answers from a state file: a Windows checkout has no real file modes).
 
 Everything a check examines can be broken one way at a time, and every fake rejects an argument list the script is not
@@ -38,6 +39,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 from backend.api.health import HealthResponse
+from backend.tests.settings_support import settings_environment
 from kiosk.readiness import ReadyReport, write_ready_file
 from tests.bash_support import find_working_bash
 from tests.end_to_end.selfcheck_output import CheckResult, parse_selfcheck
@@ -58,6 +60,7 @@ BASH = find_working_bash()
 # is for emulated hardware. A scenario that is about waiting sets its own value.
 READY_TIMEOUT_SECONDS = 0
 KIOSK_TIMEOUT_SECONDS = 0  # the same for the kiosk
+LLM_TIMEOUT_SECONDS = 0  # and for the engine for AI models
 MIN_SECRET_LENGTH = 16  # shorter strings are too likely to occur in ordinary output to mean a leak
 RUN_TIMEOUT_SECONDS = 60  # a run that takes longer than this has stalled and fails instead of hanging the suite
 
@@ -74,6 +77,10 @@ def script_value(name: str) -> str:
 
 BACKEND_UNIT = script_value("BACKEND_UNIT")
 KIOSK_UNIT = script_value("KIOSK_UNIT")
+LLM_UNIT = script_value("LLM_UNIT")
+DOWNLOAD_UNIT = script_value("DOWNLOAD_UNIT")
+DOWNLOAD_GATE = script_value("DOWNLOAD_GATE")
+LLM_SOCKET = script_value("LLM_SOCKET").removeprefix("$ROOT/")  # relative to the root of the simulated machine
 CREDENTIAL_LENGTH = int(script_value("CREDENTIAL_LENGTH"))
 SESSION_COOKIE = script_value("SESSION_COOKIE")
 MAX_CREDENTIAL_CANDIDATES = int(script_value("MAX_CREDENTIAL_CANDIDATES"))
@@ -100,7 +107,11 @@ KIOSK_PID = 5000  # the kiosk unit's main process (cage); the launcher and the b
 LAUNCHER_PID = 5001
 BROWSER_PID = 5002
 BROWSER_CHILD_PID = 5003
+LLM_USER = "llm-sim"
+LLM_UID = 3456
+LLM_PID = 5500
 OTHER_PID = 6001  # an unrelated process of the simulated machine
+MACHINE_NETWORK, LLM_NETWORK = "net:[4026531840]", "net:[4026532999]"  # what /proc/<pid>/ns/net points to
 BROWSER_NAME = "chromium"
 READY_STATUS = f"{CONNECTED_LABEL} Version 0.0.1"  # what the status bar says while the backend answers
 
@@ -280,11 +291,23 @@ def rule(chain_name: str, *expr: dict[str, object]) -> dict[str, object]:
 HEALTHY_RULES = (rule("input", MATCH, ACCEPT), rule("output", MATCH, ACCEPT))
 
 
-def nft_json(*chains: dict[str, object], rules: tuple[dict[str, object], ...] = HEALTHY_RULES) -> str:
+def nft_json(
+    *chains: dict[str, object],
+    rules: tuple[dict[str, object], ...] = HEALTHY_RULES,
+    sets: tuple[dict[str, object], ...] = (),
+) -> str:
     items: list[dict[str, object]] = [{"metainfo": {"version": "1.1.3"}}, {"table": {"family": "inet", "name": "t"}}]
     items += [{"chain": chain} for chain in chains]
+    items += [{"set": entry} for entry in sets]
     items += [{"rule": entry} for entry in rules]
     return json.dumps({"nftables": items})
+
+
+def download_gate(*elements: object) -> dict[str, object]:
+    """The gate of the firewall as `nft -j` prints it, with what was put into it."""
+    family, table, name = DOWNLOAD_GATE.split("/")
+    entry: dict[str, object] = {"family": family, "name": name, "table": table, "type": "inet_service"}
+    return {**entry, "elem": list(elements)} if elements else entry
 
 
 def chain(
@@ -415,6 +438,59 @@ class FakeBackend:
         self._thread.join(timeout=10)
 
 
+class _EngineHandler(BaseHTTPRequestHandler):
+    server: _EngineServer
+
+    def do_GET(self) -> None:
+        engine = self.server.engine
+        reply = engine.replies.get(self.path, Reply(404, b'{"error":{"code":404}}'))
+        if self.path == "/health" and engine.not_ready_for > 0:
+            engine.not_ready_for -= 1
+            reply = Reply(503, b'{"error":{"message":"Loading model"}}')
+        if reply.status is None:
+            self.close_connection = True
+            return
+        self.send_response(reply.status)
+        self.send_header("Content-Length", str(len(reply.body)))
+        self.end_headers()
+        self.wfile.write(reply.body)
+
+    def log_message(self, format: str, *args: object) -> None:
+        """Silence the per-request log line (which would look for an address a Unix socket does not have)."""
+
+
+class _EngineServer(ThreadingHTTPServer):
+    address_family = getattr(socket, "AF_UNIX", socket.AF_INET)  # the tests that use it are skipped where there is none
+    daemon_threads = True
+    engine: FakeEngine
+
+    def server_bind(self) -> None:
+        self.socket.bind(self.server_address)  # HTTPServer would look up the name of a host here
+
+
+class FakeEngine:
+    """Answers on a Unix socket what llama-server answers when it waits without a model."""
+
+    not_ready_for = 0  # so many questions about its health get the answer that it is still loading
+
+    def __init__(self, path: Path) -> None:
+        self.replies = {
+            "/health": Reply(200, b'{"status":"ok"}'),
+            "/models": Reply(200, b'{"data":[],"object":"list"}'),
+        }
+        path.parent.mkdir(parents=True, exist_ok=True)
+        self._server = _EngineServer(str(path), _EngineHandler)  # type: ignore[arg-type]
+        self._server.engine = self
+        self._thread = threading.Thread(target=self._server.serve_forever, daemon=True)
+        self._thread.start()
+
+    def stop(self) -> None:
+        """Stop answering; the socket file stays behind, as the real engine's does."""
+        self._server.shutdown()
+        self._server.server_close()
+        self._thread.join(timeout=10)
+
+
 @dataclass
 class Run:
     returncode: int
@@ -489,6 +565,7 @@ class Sim:
 
     def close(self) -> None:
         self.backend.stop()
+        self.engine.stop()
 
     # -- writing ----
 
@@ -562,8 +639,13 @@ class Sim:
             all_rows = [*rows, *self.backend_sockets.get(name, [])]
             self.write(self.root / "proc" / "net" / name, "\n".join([NET_HEADER, *all_rows]) + "\n")
 
-    def set_nft(self, *chains: dict[str, object], rules: tuple[dict[str, object], ...] = HEALTHY_RULES) -> None:
-        self.write(self.state / "nft.out", nft_json(*chains, rules=rules))
+    def set_nft(
+        self,
+        *chains: dict[str, object],
+        rules: tuple[dict[str, object], ...] = HEALTHY_RULES,
+        sets: tuple[dict[str, object], ...] = (),
+    ) -> None:
+        self.write(self.state / "nft.out", nft_json(*chains, rules=rules, sets=sets))
 
     # -- the backend ----
 
@@ -615,6 +697,7 @@ class Sim:
         self.set_process()
         self.set_analyze_report("1.1 OK :-)")
         self._install_kiosk()
+        self._install_llm()
         self.install_accounts()
 
     def endpoint_url(self) -> str:
@@ -629,14 +712,14 @@ class Sim:
         """The unit's Environment= as `systemctl show` prints it; `overrides` replace a PAI_ variable, None drops it."""
         variables: dict[str, str | None] = {
             "PYTHONDONTWRITEBYTECODE": "1",  # not a PAI_ variable: the probe must ignore it
+            # On the image the paths are the defaults; a Windows checkout has no absolute default path to validate.
+            **{name: Path(path).as_posix() for name, path in settings_environment(self.state).items()},
             "PAI_HOST": self.host,
             "PAI_PORT": str(self.backend.port),
             "PAI_DATA_DIR": self.data_dir.as_posix(),
             "PAI_TOKEN_FILE": self.token_file.as_posix(),
-            # On the image these are the defaults; a Windows checkout has no absolute default path to validate.
             "PAI_ENDPOINT_FILE": self.endpoint_file.as_posix(),
             "PAI_STATIC_DIR": self.static_dir.as_posix(),
-            "PAI_INSTALL_SOCKET": (self.state / "install.sock").as_posix(),
             **overrides,
         }
         return " ".join(f"{name}={value}" for name, value in variables.items() if value is not None)
@@ -651,16 +734,16 @@ class Sim:
         self.unit.update(properties)
         self._write_show(BACKEND_UNIT, self.unit)
 
-    def unit_reports_differently_at_first(self, polls: int, *, kiosk: bool = False, **early: str) -> None:
+    def unit_reports_differently_at_first(self, polls: int, *, unit: str = BACKEND_UNIT, **early: str) -> None:
         """The unit reports `early` properties instead of its own for the first `polls` calls of `systemctl show`: what
         systemd said before the unit changed (a restart gives it a new main process)."""
-        name, properties = (KIOSK_UNIT, self.kiosk_unit) if kiosk else (BACKEND_UNIT, self.unit)
-        self._write_show(name, {**properties, **early}, ".early")
-        self.write(self.state / f"show.pending.{name}", f"{polls}\n")
+        properties = {BACKEND_UNIT: self.unit, KIOSK_UNIT: self.kiosk_unit, LLM_UNIT: self.llm_unit}[unit]
+        self._write_show(unit, {**properties, **early}, ".early")
+        self.write(self.state / f"show.pending.{unit}", f"{polls}\n")
 
-    def unit_activates_after(self, polls: int, *, kiosk: bool = False) -> None:
+    def unit_activates_after(self, polls: int, *, unit: str = BACKEND_UNIT) -> None:
         """The unit reports `activating` for the first `polls` calls of `systemctl show`, then `active`."""
-        self.unit_reports_differently_at_first(polls, kiosk=kiosk, ActiveState="activating")
+        self.unit_reports_differently_at_first(polls, unit=unit, ActiveState="activating")
 
     def set_journal(self, unit: str, lines: list[str]) -> None:
         """What `journalctl -u <unit>` prints."""
@@ -758,6 +841,40 @@ class Sim:
         self.set_ready()
         self.set_users(self.users)
 
+    # -- the engine for AI models ----
+
+    def _install_llm(self) -> None:
+        """A running engine: unit active, its process unprivileged and in a network of its own, its socket answering."""
+        self.engine = FakeEngine(self.root / LLM_SOCKET)
+        self.llm_unit: dict[str, str] = {
+            "LoadState": "loaded",
+            "ActiveState": "active",
+            "User": LLM_USER,
+            "MainPID": str(LLM_PID),
+            "Environment": "",
+            "EnvironmentFiles": "",
+        }
+        self.set_llm_unit()
+        self.add_process(LLM_PID, comm="llama-server", uid=LLM_UID, argv=["/usr/lib/pai/llama/llama-server"])
+        self.set_users({**self.users, LLM_USER: LLM_UID})
+        self.set_llm_network("lo")
+        (self.root / "proc" / "self" / "ns").mkdir(parents=True, exist_ok=True)
+        (self.root / "proc" / "self" / "ns" / "net").symlink_to(MACHINE_NETWORK)
+
+    def set_llm_unit(self, **properties: str) -> None:
+        """Change what `systemctl show` reports for the engine's unit."""
+        self.llm_unit.update(properties)
+        self._write_show(LLM_UNIT, self.llm_unit)
+
+    def set_llm_network(self, *interfaces: str, namespace: str = LLM_NETWORK) -> None:
+        """The network the engine's process is in: its interfaces, and which network it is."""
+        process = self.root / "proc" / str(LLM_PID)
+        head = "Inter-|   Receive  |  Transmit\n face |bytes    packets |bytes    packets\n"
+        self.write(process / "net" / "dev", head + "".join(f"{name:>6}:  0 0 0 0\n" for name in interfaces))
+        (process / "ns").mkdir(exist_ok=True)
+        (process / "ns" / "net").unlink(missing_ok=True)
+        (process / "ns" / "net").symlink_to(namespace)
+
     def kiosk_environment(self, **overrides: str | None) -> str:
         """The kiosk unit's Environment=; the unit sets no PAI_ variable, so the kiosk's own defaults apply on the
         image. Here the paths the kiosk settings validate as absolute are given, as on the image the defaults are."""
@@ -802,6 +919,7 @@ class Sim:
                 "root": "*",
                 SERVICE_USER: "!*",
                 KIOSK_USER: "!*",
+                LLM_USER: "!*",
                 "pai-selfcheck": "!*",
                 "sim-user": "!",  # the live user, locked at boot
             }
@@ -919,6 +1037,7 @@ class Sim:
             "PAI_SELFCHECK_ROOT": self.root.as_posix(),
             "PAI_SELFCHECK_READY_TIMEOUT": str(READY_TIMEOUT_SECONDS),
             "PAI_SELFCHECK_KIOSK_TIMEOUT": str(KIOSK_TIMEOUT_SECONDS),
+            "PAI_SELFCHECK_LLM_TIMEOUT": str(LLM_TIMEOUT_SECONDS),
             "SIM_STATE": self.state.as_posix(),
             **(extra_env or {}),
         }

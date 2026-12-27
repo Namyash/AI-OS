@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { event, refusal, streamedResponse } from '../test/conversation-fakes';
 import { HEALTH_BODY, hangingFetch, jsonResponse, makeClient, unauthorizedResponse } from '../test/fakes';
 import type { FetchLike } from './api-client';
 import { ApiError, type ApiErrorKind } from './api-error';
@@ -231,6 +232,123 @@ describe('ApiClient.get', () => {
 
       expect(error.kind).toBe('aborted');
       expect(fetch).not.toHaveBeenCalled();
+      expect(vi.getTimerCount()).toBe(0);
+    });
+  });
+});
+
+describe('ApiClient.postForEvents', () => {
+  const heardAll = () => true;
+
+  it('posts like any other request, asks for a stream, and hands on its events until it ends', async () => {
+    const { response, say, end } = streamedResponse();
+    const fetch = respondWith(() => response);
+    const heard = vi.fn(heardAll);
+    const listening = makeClient(fetch).postForEvents('/v1/messages', { content: 'Hello' }, heard);
+
+    say(event('piece', { text: 'a' }));
+    await vi.waitFor(() => expect(heard).toHaveBeenCalledWith('piece', { text: 'a' }));
+    say(event('piece', { text: 'b' }));
+    end();
+    await listening;
+
+    expect(heard).toHaveBeenCalledTimes(2);
+    const { url, init } = lastCall(fetch);
+    expect(url).toBe('http://localhost:3000/v1/messages');
+    expect(init.headers).toEqual({ Accept: 'text/event-stream', 'Content-Type': 'application/json' });
+    expect(init).toMatchObject({
+      method: 'POST',
+      body: '{"content":"Hello"}',
+      credentials: 'same-origin',
+      cache: 'no-store',
+      redirect: 'error',
+      referrerPolicy: 'no-referrer',
+    });
+  });
+
+  it('reports a refusal before the stream begins like any other request, with its whole sentence', async () => {
+    const detail = 'x'.repeat(300);
+    const refused = respondWith(() => refusal(422, 'message_refused', detail));
+    expect(await failureOf(makeClient(refused).postForEvents('/v1/messages', {}, heardAll))).toMatchObject({
+      kind: 'http',
+      status: 422,
+      code: 'message_refused',
+      detail,
+    });
+    const signedOut = makeClient(respondWith(unauthorizedResponse));
+    expect((await failureOf(signedOut.postForEvents('/v1/messages', {}, heardAll))).kind).toBe('unauthorized');
+  });
+
+  it('refuses a reply that is no stream of events', async () => {
+    const client = makeClient(respondWith(() => jsonResponse({})));
+    expect((await failureOf(client.postForEvents('/v1/messages', {}, heardAll))).kind).toBe('invalid-response');
+  });
+
+  it('reports a connection that breaks in the middle', async () => {
+    const { response, say, breakOff } = streamedResponse();
+    const heard = vi.fn(heardAll);
+    const failing = failureOf(makeClient(respondWith(() => response)).postForEvents('/v1/messages', {}, heard));
+    say(event('piece', {}));
+    await vi.waitFor(() => expect(heard).toHaveBeenCalled());
+    breakOff();
+    expect((await failing).kind).toBe('network');
+  });
+
+  it.each<[string, () => boolean, string]>([
+    ['has heard enough', () => false, 'resolves'],
+    [
+      'finds an event that it cannot use',
+      () => {
+        throw new ApiError('invalid-response', 'No.');
+      },
+      'invalid-response',
+    ],
+  ])('closes the connection when the listener %s', async (_name, onEvent, outcome) => {
+    const { response, say } = streamedResponse();
+    const fetch = respondWith(() => response);
+    const listening = makeClient(fetch).postForEvents('/v1/messages', {}, onEvent);
+    say(event('piece', {}));
+    const ended = await listening.then(
+      () => 'resolves',
+      (error: ApiError) => error.kind,
+    );
+    expect(ended).toBe(outcome);
+    expect(lastCall(fetch).init.signal?.aborted).toBe(true);
+  });
+
+  describe('timeout and cancellation', () => {
+    beforeEach(() => {
+      vi.useFakeTimers();
+    });
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    it('gives up only after a silence, and leaves no timer behind', async () => {
+      let say = (_text: string) => {};
+      const client = makeClient(async (_url, init) => {
+        const stream = streamedResponse(init.signal);
+        say = stream.say;
+        return stream.response;
+      });
+      const failing = failureOf(client.postForEvents('/v1/messages', {}, heardAll, { timeoutMs: 1_000 }));
+      await vi.advanceTimersByTimeAsync(900);
+      say(': still there\n\n');
+      await vi.advanceTimersByTimeAsync(900);
+      expect(vi.getTimerCount()).toBe(1);
+      await vi.advanceTimersByTimeAsync(100);
+      expect((await failing).kind).toBe('timeout');
+      expect(vi.getTimerCount()).toBe(0);
+    });
+
+    it('reports "aborted" when the caller cancels in the middle', async () => {
+      const caller = new AbortController();
+      const fetch = vi.fn<FetchLike>(async (_url, init) => streamedResponse(init.signal).response);
+      const { signal } = caller;
+      const failing = failureOf(makeClient(fetch).postForEvents('/v1/messages', {}, heardAll, { signal }));
+      await vi.advanceTimersByTimeAsync(0);
+      caller.abort();
+      expect((await failing).kind).toBe('aborted');
       expect(vi.getTimerCount()).toBe(0);
     });
   });

@@ -105,7 +105,16 @@ class CdpClient:
                 while view:
                     view = view[os.write(self._writer_fd, view) :]
             except OSError:
+                # Known here first when the browser has just died: the reader notices it a moment later.
+                self._close_with("the DevTools pipe to the browser is closed")
                 raise CdpError(f"{method}: the DevTools pipe to the browser is closed") from None
+
+    def _close_with(self, reason: str) -> None:
+        """No further command can be answered. The first reason counts."""
+        with self._condition:
+            if self._closed_reason is None:
+                self._closed_reason = reason
+                self._condition.notify_all()
 
     # ------------------------------------------------------------------ replies
     def _read_loop(self) -> None:
@@ -128,9 +137,7 @@ class CdpClient:
             reason = str(exc)
         except OSError:
             reason = "reading the DevTools pipe failed"
-        with self._condition:
-            self._closed_reason = reason
-            self._condition.notify_all()
+        self._close_with(reason)
 
     def _dispatch(self, raw: bytes) -> None:
         try:
@@ -161,10 +168,7 @@ class CdpClient:
         if not self._reader.is_alive():
             self._close_fd(self._reader_fd)
             self._reader_fd = -1
-        with self._condition:
-            if self._closed_reason is None:
-                self._closed_reason = "the client was closed"
-                self._condition.notify_all()
+        self._close_with("the client was closed")
 
     @staticmethod
     def _close_fd(descriptor: int) -> None:

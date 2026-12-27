@@ -10,8 +10,8 @@
 # the test machine (scripts/test/Dockerfile); later runs download nothing. The source tree is mounted read-only and tested
 # as a snapshot. PAI_TEST_IMAGE names the Docker image (default: pai-tests).
 #
-# Not part of this: the tests marked e2e, which boot the finished ISO (docs/development/BOOT_TESTING.md), and the two with
-# the real disk tools and the real browser (docs/development/DEVELOPMENT.md).
+# Not part of this: the tests marked e2e, which boot the finished ISO (docs/development/BOOT_TESTING.md), and the three with
+# the real disk tools, the real browser and the real engine for AI models (docs/development/DEVELOPMENT.md).
 set -euo pipefail
 
 usage() {

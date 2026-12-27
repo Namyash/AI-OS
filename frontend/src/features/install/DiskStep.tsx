@@ -1,15 +1,16 @@
 import { type ReactNode, useCallback, useEffect, useId, useState } from 'react';
+import { formatSize } from '../../components/formatSize';
 import { Icon } from '../../components/Icon';
+import { PageLayout, type PagePosition } from '../../components/PageLayout';
 import { StateMark } from '../../components/StateMark';
 import type { ApiClient } from '../../services/api-client';
 import { ApiError } from '../../services/api-error';
 import { type Disk, fetchDisks } from '../../services/install';
-import { StepLayout, type StepPosition } from './StepLayout';
-import { diskTitle, formatSize, refusalText } from './wording';
+import { diskTitle, refusalText } from './wording';
 
 interface DiskStepProps {
   client: ApiClient;
-  position: StepPosition;
+  position: PagePosition;
   /** Why an earlier installation did not finish, when there was one. */
   notice?: ReactNode;
   chosen: Disk | null;
@@ -62,7 +63,7 @@ export function DiskStep({ client, position, notice, chosen, onChoose, onNext }:
   }, [load]);
 
   return (
-    <StepLayout
+    <PageLayout
       title="Choose the disk to install on"
       icon="disk"
       position={position}
@@ -78,7 +79,7 @@ export function DiskStep({ client, position, notice, chosen, onChoose, onNext }:
         </>
       }
     >
-      <p className="step__intro">
+      <p className="page__intro">
         Everything on the disk you choose will be erased. The disk the system started from cannot be chosen.
       </p>
 
@@ -108,7 +109,7 @@ export function DiskStep({ client, position, notice, chosen, onChoose, onNext }:
           ))}
         </fieldset>
       )}
-    </StepLayout>
+    </PageLayout>
   );
 }
 

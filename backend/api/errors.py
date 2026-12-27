@@ -2,8 +2,8 @@
 
 Handlers never read the exception they receive beyond its type (and, for HTTP errors, status and headers),
 so exception text, paths and secrets cannot leak into a response body. The one exception is an ``AppError``'s own
-``reason`` and ``detail``, which only ``InstallRefused`` sets, from the install helper's closed vocabulary, cleaned
-and bounded in its constructor. A validation failure is also logged,
+``reason`` and ``detail``, which only ``Refused`` sets, from a helper's closed vocabulary, cleaned and bounded in
+its constructor. A validation failure is also logged,
 by its fixed error-type codes only (``int_parsing``, ``missing``, ...): never the input and never a field name,
 which a client can choose.
 """

@@ -48,6 +48,7 @@ ROWS: dict[str, dict[str, Any]] = {
     "messages": {
         "id": "m", "conversation_id": "c", "seq": 0, "role": "user", "content": "hello garden",
         "model_config_id": "mc", "model_name": "small", "task_id": "t", "token_count": 2, "created_at": NOW,
+        "state": "complete",
     },
     "task_steps": {
         "id": "s", "task_id": "t", "idx": 0, "description": "open the tap", "tool_name": "valve", "args_json": "{}",
@@ -104,7 +105,7 @@ BROKEN: dict[str, list[dict[str, Any]]] = {
         {"status": "done"}, {"plan_json": "{"}, {"working_state_json": "{"}, {"verification_status": "maybe"},
         {"status": "succeeded"}, {"status": "succeeded", "verification_status": "failed"},
     ],
-    "messages": [{"seq": -1}, {"role": "robot"}, {"token_count": -1}],
+    "messages": [{"seq": -1}, {"role": "robot"}, {"token_count": -1}, {"state": "half"}],
     "task_steps": [
         {"idx": -1}, {"args_json": "{"}, {"permission_level": 0}, {"permission_level": 5}, {"status": "done"},
         {"attempt_count": -1}, {"verification_json": "{"},

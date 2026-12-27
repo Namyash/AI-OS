@@ -1,11 +1,12 @@
 import { useId, useState } from 'react';
+import { formatSize } from '../../components/formatSize';
+import { PageLayout, type PagePosition } from '../../components/PageLayout';
 import { StateMark } from '../../components/StateMark';
 import type { Disk } from '../../services/install';
-import { StepLayout, type StepPosition } from './StepLayout';
-import { diskTitle, formatSize, type Refusal } from './wording';
+import { diskTitle, type Refusal } from './wording';
 
 interface ReviewStepProps {
-  position: StepPosition;
+  position: PagePosition;
   disk: Disk;
   username: string;
   hostname: string;
@@ -41,7 +42,7 @@ export function ReviewStep({
   };
 
   return (
-    <StepLayout
+    <PageLayout
       title="Check, then install"
       icon="check"
       position={position}
@@ -108,6 +109,6 @@ export function ReviewStep({
           spellCheck={false}
         />
       </div>
-    </StepLayout>
+    </PageLayout>
   );
 }

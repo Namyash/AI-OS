@@ -1,9 +1,9 @@
 # API Documentation
 
-Status: Phase 1. The backend service serves the built UI at `/`, `GET /health`, the two session endpoints `POST /v1/session` and
-`DELETE /v1/session`, and the [install endpoints](#install-endpoints) below `/v1/install`. This document is how that service is run, how a client authenticates to it, and the
-rules every future endpoint inherits. The design behind the session handoff is
-[KIOSK_SESSION_DESIGN](../architecture/KIOSK_SESSION_DESIGN.md).
+Status: Phase 2. The backend service serves the built UI at `/`, `GET /health`, the two session endpoints `POST /v1/session` and
+`DELETE /v1/session`, the [install endpoints](#install-endpoints) below `/v1/install`, the [model endpoints](#model-endpoints) below
+`/v1/models`, and the [endpoints for talking](#talking-to-a-model). This document is how that service is run, how a client authenticates to it, and the rules every future endpoint inherits. The
+design behind the session handoff is [KIOSK_SESSION_DESIGN](../architecture/KIOSK_SESSION_DESIGN.md).
 
 ## Running the service
 
@@ -36,15 +36,20 @@ inputs share the prefix) are ignored.
 | `PAI_ENDPOINT_FILE` | `/run/pai/endpoint` | Absolute path, not the same file as `PAI_TOKEN_FILE`; published like the token (see [The endpoint file](#the-endpoint-file)). |
 | `PAI_STATIC_DIR` | `/opt/pai/frontend` | Absolute path of the built UI. It must not be, or contain, `PAI_TOKEN_FILE` or `PAI_DATA_DIR` (symbolic links that exist are resolved), because everything under it is served to the browser. It need not exist (see [The UI](#the-ui)). |
 | `PAI_INSTALL_SOCKET` | `/run/pai-install-helper.sock` | Absolute path of the install helper's socket (see [Install endpoints](#install-endpoints)). Matches the `ListenStream=` of `pai-install-helper.socket`; a test keeps them equal. The file existing is what says "this is an installable live session". |
+| `PAI_MODELS_SOCKET` | `/run/pai-models.sock` | Absolute path of the model store's socket (see [Model endpoints](#model-endpoints)). Matches the `ListenStream=` of `pai-models.socket`; a test keeps them equal. |
+| `PAI_MODELS_DIR` | `/var/lib/pai-models` | Absolute path of the folder the model store keeps, which the backend only reads. Matches the folder in `pai-models.service`; a test keeps them equal. |
+| `PAI_ENGINE_SOCKET` | `/run/pai-llm/engine.sock` | Absolute path of the connection of the engine for AI models (see [Talking to a model](#talking-to-a-model)). Matches `pai-llm.service`; a test keeps them equal. |
+| `PAI_DOWNLOADS_SOCKET` | `/run/pai-download.sock` | Absolute path of the socket of the service that fetches models (see [Downloading a model](#downloading-a-model)). Matches the `ListenStream=` of `pai-download.socket`; a test keeps them equal. |
+| `PAI_DOWNLOADS_STATE` | `/var/lib/pai-download-state` | Absolute path of the folder with the note of how far a download is, which the backend only reads. Matches the folder in `pai-download.service`; a test keeps them equal. |
 | `PAI_SESSION_TTL` | `43200` (12 hours) | Whole seconds, 60 to 604800 (7 days): the absolute lifetime of a browser session. |
 | `PAI_LOG_LEVEL` | `info` | `debug`, `info`, `warning`, `error`, `critical` (case-insensitive). |
 
 The SQLite database is `<PAI_DATA_DIR>/pai.sqlite3`.
 
 The path defaults are the Linux deployment paths, and defaults are validated like any other value. On a development
-machine where `/var/lib/pai` is not an absolute path (Windows: it has no drive), leaving `PAI_DATA_DIR`, `PAI_TOKEN_FILE`,
-`PAI_ENDPOINT_FILE`, `PAI_STATIC_DIR` or `PAI_INSTALL_SOCKET` unset stops the service with exit code 78 naming the variable, rather than creating a
-directory under the root of the current drive. Set all five to absolute paths of your own there.
+machine where `/var/lib/pai` is not an absolute path (Windows: it has no drive), leaving one of the settings that hold a path unset stops the
+service with exit code 78 naming the variable, rather than creating a directory under the root of the current drive. Set all of them to absolute
+paths of your own there.
 
 ### Startup and failing closed
 
@@ -157,7 +162,7 @@ curl -H "Authorization: Bearer $(cat /run/pai/token)" http://127.0.0.1:8765/heal
 Authenticated like everything else. Returns `200`:
 
 ```json
-{ "status": "ok", "schema_version": 2, "version": "0.0.1" }
+{ "status": "ok", "schema_version": 4, "version": "0.0.1" }
 ```
 
 | Field | Meaning |
@@ -220,6 +225,101 @@ the size shown (`size-changed`), or when the account name, computer name or pass
 field and the rule, never the value). An operation that does not apply to the current phase is `409 install_wrong_phase`: an installation that is running
 or has succeeded cannot be started again (a failed one can), the key can only be fetched while it is `pending`, and the restart needs it `acknowledged`.
 
+### Model endpoints
+
+The local AI models: what is here, what lies in the machine's disc drives, bringing a model in, and deleting one (design:
+[LOCAL_AI_DESIGN.md](../architecture/LOCAL_AI_DESIGN.md), section 7). The **model store** does the work: a service with an account of its own that may
+read the disc drives and is the only one that may write into the folder of the models. The backend asks it over a Unix socket, exactly as it asks the
+install helper, and checks the shape of every answer. It reads the folder itself, and its database keeps what the files cannot say about themselves. No
+answer is cached (`Cache-Control: no-store`), and a request that changes something needs the page's own `Origin`, like everywhere.
+
+| Route | Does | Success |
+|---|---|---|
+| `GET /v1/models` | The models that are here, and how far it is with the one that is coming in. | `200 {"models": [...], "importing": {...}}`, both described below. `importing` is `null` while the store does not answer: the models can still be shown. |
+| `GET /v1/models/discs` | Looks into every drive. This can take some seconds. | `200 {"discs": [{drive, label, reason, message, models, more}]}`. `reason` and `message` say why a disc cannot be read (`no-disc`, `other-format`, `damaged`, `unreadable`), or that no model was found but not all of the disc could be looked at (`not-all-seen`). `models` holds `{path, size_bytes, name, checksum, reason, message, fit}` for each file on it that ends in `.gguf`: `checksum` is whether the disc says what the checksum has to be, and a `reason` other than `null` is why the file cannot be brought in. `more` is how many models there are beyond the ones that were looked at. |
+| `POST /v1/models/import` | Begins to bring one in. | `202` with `importing`. Body (no other field is accepted): `drive`, `path` and `size_bytes`, as they were shown. |
+| `DELETE /v1/models/import` | Stops it. What was copied so far is gone. | `200` with `importing`. |
+| `DELETE /v1/models/{file}` | Deletes a model for good. | `200 {}`, also when it was gone already |
+
+A **model** is `{file, name, size_bytes, context_length, sha256, added_at, fit, message}`: `name` is what it calls itself, `context_length` the longest
+conversation it was made for in tokens, `added_at` when it came in milliseconds, `fit` whether it would fit into the memory now (`fits`, `tight`,
+`too large`, or `null` when that cannot be said), and `message` the same for a person, or what is wrong with the file.
+
+**`importing`** is `{phase, name, file, size_bytes, copied_bytes, compared, reason, message}`. `phase` is `idle`, `copying`, `done`, `failed` or
+`stopped`. There is never more than one at a time, so it has no id, and a page asks again every second while one is running. Once it is `done`,
+`compared` says whether its checksum was compared with one that was known before; the checksum itself is with the model in the list. `reason` and
+`message` say why it `failed`: `checksum`, `unreadable`, `damaged`, `no-room`, `not-written` or `internal`.
+
+An `import` is refused (`422 model_refused`, with `reason` and `detail` as for the installer) for one of these reasons: the file is no model
+(`not-a-model`), of another version of the format (`other-version`), incomplete (`cut-off`) or `damaged`; it is only one part of a model (`one-part`) or
+of a kind the engine does not know (`other-kind`); a model of this file name is here (`already-there`); there is `no-room` on the disk; or the disc is
+not what it was (`changed`, `no-disc`, `unreadable`, `other-format`). While one is being brought in, another cannot be (`409 model_store_busy`).
+
+### Downloading a model
+
+Fetches a model from huggingface.co, a public collection of models: any file there that ends in `.gguf` and is open to everybody. The **download service** does
+it (`model_runtime/downloads`), the only part of the system that can reach the internet. To ask it anything opens the firewall for it, and only for it. So these
+routes are called when a person has pressed the button for it, and never by themselves; `GET /v1/downloads` is the exception, because it only reads the note
+that the service keeps, and opens nothing.
+
+| Route | Does | Success |
+|---|---|---|
+| `POST /v1/downloads/search` | Asks huggingface.co which models fit these words. Body: `{"words": text}`, at most 100 characters. | `200 {"repositories": [{id, licence, downloads, gated}]}`, the most downloaded first, at most 30. `licence` is `null` when the publisher names none. A `gated` one is only given to people with an account there, so it cannot be fetched. |
+| `POST /v1/downloads/files` | Asks for the model files of one of them. Body: `{"repository": id}`. | `200 {repository, licence, gated, revision, files}`. `revision` is its exact version at this moment. `files` holds `{file, size_bytes, sha256, reason, message}`: a `reason` other than `null` is why it cannot be fetched, and `message` says so for a person, or compares its size with the free memory. |
+| `POST /v1/downloads` | Begins, or goes on with one that broke off. The person has seen what it is and has allowed it. Body (no other field is accepted): `repository`, `revision`, `file`, `size_bytes` and `sha256`, as they were shown. | `202` with the download. It waits up to three seconds for the first answer of huggingface.co, so that a refusal can be said at once. |
+| `GET /v1/downloads` | How far the last one is, or how it ended. | `200` with the download |
+| `DELETE /v1/downloads` | Stops it, and deletes what has come in. | `200` with the download |
+
+A **download** is `{phase, repository, file, size_bytes, received_bytes, reason, message, path}`. `phase` is `idle`, `downloading`, `received`, `failed` or
+`stopped`. There is never more than one at a time. `received` means that all of it is here and that its checksum is the one huggingface.co names. The backend
+then hands it to the model store by itself, within some seconds and also when no page is open; the store checks and copies it like a model from a disc
+(`importing` of `GET /v1/models`), and `path` is the name the file gets among the models. When the store does not take it, the download is `failed` with the
+reason of the store.
+
+It fails for one of these reasons: there is `no-connection` (what has come in is kept, and the same `POST` goes on from there), huggingface.co does not give it out
+(`refused-by-hub`, `not-found`, `gated`), what came was another file or a damaged one (`checksum`), there is `no-room` on the disk, or something went wrong
+here (`internal`). It is not even begun (`422 download_refused`, with `reason` and `detail`) when a model of this file name is here (`already-there`), when it is
+only one part of a model (`one-part`) or belongs to one without being one (`other-kind`), when there is `no-room` (for a moment it takes twice its size), or when
+it is `gated`. While one is being fetched, or waits for the store, another cannot be (`409 download_busy`).
+
+### Talking to a model
+
+One model at a time is in use. The engine loads it (`pai-llm`, asked over its own socket through `model_runtime/adapters/llama_cpp.py`);
+`backend/llm/assistant.py` knows which one the person wants, notices when it crashes, and loads the last one again after a restart. No answer of these
+routes is cached.
+
+| Route | Does | Success |
+|---|---|---|
+| `GET /v1/assistant` | Which model is in use, and how that is going. | `200 {"state", "model", "message"}`, described below |
+| `POST /v1/assistant` | Uses this model; another one that is loaded is unloaded first. Body: `{"file": ...}`, a `file` of `GET /v1/models`. | `202`, the same |
+| `DELETE /v1/assistant` | Uses none, which frees the memory. | `200`, the same |
+| `GET /v1/conversations` | The conversations, the last one used first, at most 200. | `200 {"conversations": [{id, title, updated_at}]}` |
+| `GET /v1/conversations/{id}` | One of them. | `200 {id, title, updated_at, messages}`; `404 not_found` |
+| `DELETE /v1/conversations/{id}` | Deletes it with all its messages. | `200 {}`, also when it was gone already |
+| `POST /v1/messages` | Says something. Body: `{"conversation_id": id or null, "content": text}`; `null` begins a new conversation, and `content` has 1 to 32,000 characters. | `200` with a stream (`text/event-stream`), described below |
+| `POST /v1/messages/stop` | Ends the answer that is being written. | `200 {}` |
+
+**`state`** is `none`, `loading`, `ready`, `failed` (then `message` says why, for a person) or `unavailable` (the engine does not answer). `model` is
+`{file, name}` or `null`. A model that crashes is loaded again by itself, three times; one that cannot be loaded is not tried again. Using a model is
+refused (`422 model_refused`) when it is `too-large` for the memory (`detail` names a smaller one that is here and fits, if there is one), `unusable` or
+`not-there`, and while an answer is being written (`409 assistant_busy`).
+
+**A message** is `{id, role, content, created_at, model_name, state}`: `role` is `user` or `assistant`, and `state` is `complete`, `stopped` or `failed`.
+A question is stored before the model sees it, and an answer every two seconds while it is written.
+
+**The stream** consists of events, each `event: <name>`, `data: <one line of JSON>` and an empty line:
+
+| Event | Data | When |
+|---|---|---|
+| `begin` | `{conversation, question, answer_id, left_out}` | first. `left_out` is how many earlier messages the model no longer sees, because they do not fit into what it can remember |
+| `thinking` | `{text}` | what some models write down before they answer. It is not stored |
+| `piece` | `{text}` | the next words of the answer |
+| `end` | `{answer, problem}` | always last. `answer` is the whole message; `problem` is a sentence for a person when it did not come to its end, otherwise empty |
+
+A line that begins with `:` comes every second in which nothing else does. When the page goes away, the answer is stopped and what was written stays.
+Refused before the stream begins: `409 assistant_not_ready` (no model is ready), `409 assistant_busy` (one answer at a time), `404 not_found`,
+`422 validation_error`, and `422 message_refused` with the reason `too-long` when the question alone is more than the model can remember.
+
 ### The UI
 
 Everything no API route claims is answered from `PAI_STATIC_DIR`, for `GET` and `HEAD`, behind the checks above:
@@ -252,7 +352,7 @@ has this exact shape and nothing else:
 { "error": { "code": "unauthorized", "message": "Authentication required" } }
 ```
 
-(`install_refused` adds `reason` and `detail`; see [Install endpoints](#install-endpoints).) `code` is stable and machine-readable; `message` is a fixed human-readable sentence per code. Exception text, file paths and secrets
+(`install_refused`, `model_refused` and `message_refused` add `reason` and `detail`; see [Install endpoints](#install-endpoints).) `code` is stable and machine-readable; `message` is a fixed human-readable sentence per code. Exception text, file paths and secrets
 never appear in a response body. What the server logs for each kind of failure is listed under [Logging](#logging).
 
 | Status | `code` | When |
@@ -266,12 +366,21 @@ never appear in a response body. What the server logs for each kind of failure i
 | 404 | `install_unavailable` | An install route on a system with no install helper (not a live session). |
 | 409 | `install_wrong_phase` | The install operation does not apply to the installation as it is now. |
 | 422 | `install_refused` | The installer said no; `reason` and `detail` say why. |
+| 409 | `model_store_busy` | A model is being brought in, and there can be only one at a time. |
+| 422 | `model_refused` | This cannot be done with this model; `reason` and `detail` say why. |
+| 409 | `download_busy` | A model is being downloaded, or waits to be brought in, and there can be only one at a time. |
+| 422 | `download_refused` | This cannot be downloaded, or huggingface.co did not answer the question; `reason` and `detail` say why. |
+| 409 | `assistant_not_ready` | A message was sent while no model is ready to answer. |
+| 409 | `assistant_busy` | An answer is being written, and there can be only one at a time. |
+| 422 | `message_refused` | This message cannot be answered; `reason` and `detail` say why. |
 | 500 | `internal_error` | Any unexpected failure, including a UI file the service cannot read. |
 | 502 | `install_helper_unavailable` | The install helper did not answer, or answered with something that is not its protocol. |
+| 502 | `model_store_unavailable` | The model store did not answer, or answered with something that is not its protocol; or the folder of the models cannot be read. |
+| 502 | `download_unavailable` | The download service did not answer, or answered with something that is not its protocol. |
 | 503 | `database_unavailable` | The database could not be read. |
 | other | `http_error` | Any other HTTP error raised by the framework; same status, message `Request failed`. |
 
-Python code raises the matching class from `backend/core/errors.py`; messages are class constants, so a caller cannot put text in a response. The one exception is `InstallRefused`, whose `reason` and `detail` come from the install helper (a trusted local service with a closed vocabulary) and are cleaned and bounded before they are sent.
+Python code raises the matching class from `backend/core/errors.py`; messages are class constants, so a caller cannot put text in a response. The one exception is `Refused`, the base of `InstallRefused`, `ModelRefused` and `MessageRefused`: its `reason` and `detail` come from a helper (a trusted local service with a closed vocabulary) and are cleaned and bounded before they are sent.
 
 ## Logging
 
@@ -331,5 +440,8 @@ These are fixed now so the next endpoints follow them.
 - Schemas: Pydantic v2 models, request models with `extra="forbid"`; the OpenAPI document is generated from them.
 - Errors: raise a `backend.core.errors` class; add a new class (with a new stable `code`) rather than a free-text message.
 - Blocking work (SQLite, file I/O) must not run on the event loop: use plain `def` endpoints or a worker thread.
-- Long-running work (tasks, model downloads) returns an id and streams progress over server-sent events; every task is cancellable.
+- Long-running work (tasks) returns an id and streams progress over server-sent events; every task is cancellable. (Bringing in a model is no such task,
+  from a disc or from the internet: there is only ever one of each, and it has a place of its own in `GET /v1/models` and `GET /v1/downloads`.)
+- A route that needs rights the backend does not have asks a helper through `backend/api/helper_calls.py`, which turns every way a helper can fail
+  into an error of the API.
 - Approvals are explicit API operations carrying the operation hash shown to the user; there is no "approve everything" endpoint.

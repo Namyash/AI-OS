@@ -10,7 +10,7 @@ before; a failed install fails the rest instead of skipping them, so nothing pas
   1. the live ISO boots with a plan medium (volume label PAI-PLAN) and a blank 20 GiB disk attached, the engine
      installs and the guest powers off with a successful result event;
   2. the installed disk boots through SeaBIOS and its own GRUB, the passphrase is typed at the unlock prompt and the
-     self-check passes all 18 checks;
+     self-check passes every check;
   3. the same through UEFI (OVMF), when the QEMU image has firmware;
   4. three wrong passphrases never reach the self-check or a login.
 
@@ -92,7 +92,7 @@ def test_the_engine_installs_the_iso_and_the_guest_powers_off(installation: Step
         _fail("the install did not succeed:", installation)
 
 
-def test_the_installed_system_boots_through_bios_unlocks_and_passes_all_eighteen_checks(
+def test_the_installed_system_boots_through_bios_unlocks_and_passes_every_check(
     session: InstallSession, installation: StepResult
 ) -> None:
     _installed(installation)
@@ -102,7 +102,7 @@ def test_the_installed_system_boots_through_bios_unlocks_and_passes_all_eighteen
         _fail("the installed system did not boot cleanly through BIOS:", result)
 
 
-def test_the_installed_system_boots_through_uefi_unlocks_and_passes_all_eighteen_checks(
+def test_the_installed_system_boots_through_uefi_unlocks_and_passes_every_check(
     session: InstallSession, installation: StepResult
 ) -> None:
     _installed(installation)

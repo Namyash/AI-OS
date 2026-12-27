@@ -32,7 +32,8 @@ kiosk browser ──(session cookie, same origin)──► pai-backend  (user pa
 
 ## The helper
 
-- `python3 -m installer.helper`, root only, standard library only, part of the `installer` package. Started by `pai-install-helper.socket`
+- `python3 -m installer.helper`, root only, standard library only, part of the `installer` package. How it is asked and answers has since moved into
+  `helper_service`, because the model store ([LOCAL_AI_DESIGN](LOCAL_AI_DESIGN.md)) is asked in the same way. Started by `pai-install-helper.socket`
   (the unit owns the socket: mode 0600, owner `pai`), so the helper never creates or re-permissions a socket itself.
 - The socket exists **only on a live session** (`ConditionKernelCommandLine=boot=live`), and not on an unattended provisioning boot
   (`!pai.install=auto`: that boot already runs an engine, and a second one would share its work directory and mapping name). An installed system

@@ -1,0 +1,20 @@
+# The connection to the store of AI models (model_runtime/store, docs/architecture/LOCAL_AI_DESIGN.md).
+#
+# systemd owns it: it creates it with this owner and mode and starts pai-models.service with the first request, so the store
+# never creates or re-permissions a socket itself. Only the backend's own account may connect (mode 0600): not the window's,
+# which shares the backend's group to read the token. backend/core/config.py (DEFAULT_MODELS_SOCKET) names the same path; a test
+# keeps the two equal.
+[Unit]
+Description=Private AI OS model store socket
+
+[Socket]
+ListenStream=/run/pai-models.sock
+SocketUser=pai
+SocketGroup=pai
+SocketMode=0600
+Accept=no
+# One connection at a time is all the store serves; a few may wait.
+Backlog=8
+
+[Install]
+WantedBy=sockets.target

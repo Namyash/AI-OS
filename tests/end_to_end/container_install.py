@@ -157,9 +157,9 @@ def target_drive_options(disk: Path) -> list[str]:
     ]  # fmt: skip
 
 
-def plan_drive_options(plan_medium: Path) -> list[str]:
-    """The plan medium as a read-only CD-ROM, what an ISO9660 volume on removable media looks like to the guest."""
-    return ["-drive", f"file={plan_medium.as_posix()},media=cdrom,readonly=on,format=raw"]
+def disc_drive_options(image: Path) -> list[str]:
+    """An image as the disc in a CD-ROM drive: how the plan and the models reach the guest."""
+    return ["-drive", f"file={image.as_posix()},media=cdrom,readonly=on,format=raw"]
 
 
 def install_command(
@@ -174,7 +174,7 @@ def install_command(
         cpus=cpus,
         kernel_args=INSTALL_KERNEL_ARGS,
         extra_kernel_args=extra_kernel_args,
-        extra_args=[*plan_drive_options(PLAN_IMAGE), *target_drive_options(TARGET_IMAGE)],
+        extra_args=[*disc_drive_options(PLAN_IMAGE), *target_drive_options(TARGET_IMAGE)],
     )
 
 
@@ -192,13 +192,20 @@ def firmware_options(firmware: Firmware | None, variables: Path | None) -> list[
 
 
 def disk_boot_command(
-    *, memory_mib: int, cpus: int, firmware: Firmware | None, variables: Path | None = None, monitor: str = "none"
+    *,
+    memory_mib: int,
+    cpus: int,
+    firmware: Firmware | None,
+    variables: Path | None = None,
+    monitor: str = "none",
+    disc: Path | None = None,
 ) -> list[str]:
-    """QEMU for booting the installed disk on its own. The boot device is the first disk."""
+    """QEMU for booting the installed disk on its own, with this disc in a drive. The boot device is the first disk."""
     return [
         *machine_options(memory_mib, cpus, monitor),
         "-boot", "order=c",
         *target_drive_options(TARGET_IMAGE),
+        *(disc_drive_options(disc) if disc is not None else []),
         *firmware_options(firmware, variables),
         *device_options(),
     ]  # fmt: skip

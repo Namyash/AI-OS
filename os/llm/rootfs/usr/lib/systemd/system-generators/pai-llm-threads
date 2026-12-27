@@ -1,0 +1,19 @@
+#!/bin/sh
+# How many threads may the engine for AI models calculate with? systemd runs this at every start of the machine, before any
+# service, and takes what it writes as a part of pai-llm.service ("systemctl cat pai-llm" shows it). See systemd.generator(7).
+#
+# By itself the engine takes a thread for every core. After each small step these wait for one another, so when anything else
+# needs a processor too, all of them stand still. With 4 threads on 4 processors and one busy program beside them, a model
+# wrote 4 words a second, at worst one; with 3 threads it wrote 12, and with nothing beside them it made no difference
+# (measured: docs/architecture/LOCAL_AI_DESIGN.md, section 9). So one processor stays free where every processor is a core
+# of its own, as in most virtual machines. Where two share a core, the engine leaves half of them free by itself.
+#
+# systemd names the folder to write into. PAI_SYS is only for the test.
+set -eu
+folder=$1/pai-llm.service.d
+shared=$(cat "${PAI_SYS:-/sys}"/devices/system/cpu/cpu[0-9]*/topology/core_cpus_list)
+processors=$(echo "$shared" | wc -l)
+cores=$(echo "$shared" | sort -u | wc -l)
+[ "$processors" -gt 1 ] && [ "$cores" -eq "$processors" ] || exit 0
+mkdir -p "$folder"
+printf '[Service]\nEnvironment=LLAMA_ARG_THREADS=%d\n' "$((processors - 1))" >"$folder/threads.conf"

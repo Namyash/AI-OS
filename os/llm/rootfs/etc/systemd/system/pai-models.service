@@ -1,0 +1,82 @@
+# The store of AI models: brings them in from a disc, checks them, and deletes them (model_runtime/store). Design and reasons:
+# docs/architecture/LOCAL_AI_DESIGN.md, decisions 10 and 11.
+#
+# It reads what strangers have written: the disc, and the head of the model file on it. So it is an account of its own without any
+# rights but three: it may read disc drives, take finished downloads, and write the folder of the models. It reads a disc itself instead of having the kernel
+# mount it, which would need full rights, and in which a hole would mean control of everything.
+#
+# pai-lint: waive PrivateDevices: a private /dev has no disc drives. Which devices it may open is decided below instead: DevicePolicy=closed leaves the harmless ones that every program has (/dev/null and its like), and DeviceAllow= adds the disc drives, for reading only. The account may open no other disk either: they belong to the group "disk".
+[Unit]
+Description=Private AI OS model store
+Requires=pai-models.socket
+After=pai-models.socket local-fs.target systemd-tmpfiles-setup.service modprobe@sr_mod.service
+# The rule for disc drives below is made when the service starts, and only if the kernel knows such drives by then. With this it does,
+# so a drive that is connected later can be read as well.
+Wants=modprobe@sr_mod.service
+# However often it had to be started again: the next request may start it once more. Otherwise no model could come in until the
+# machine is restarted. That a start which always fails does not go round and round is the business of the connection (PollLimitBurst=).
+StartLimitIntervalSec=0
+
+[Service]
+Type=exec
+User=pai-models
+Group=pai-models
+# Debian gives the disc drives to this group (udev, 50-udev-default.rules).
+SupplementaryGroups=cdrom
+WorkingDirectory=/opt/pai
+# -s: no per-user site directory. The account it answers is named here; the connection's own owner and mode (pai-models.socket)
+# are what keep every other account out, this is the second check, made on the kernel's report of who is calling.
+ExecStart=/usr/bin/python3 -s -m model_runtime.store --allow-user pai
+Environment=PYTHONDONTWRITEBYTECODE=1
+SyslogIdentifier=pai-models
+# No restart: the socket stays, and the next request starts it again. What was half copied is removed then.
+Restart=no
+LimitCORE=0
+UMask=0077
+
+# A model has gigabytes. What is copied goes through the kernel's memory for files, which counts here: with this limit it cannot push
+# out what the rest of the system needs. And whoever uses the window comes first.
+MemoryMax=512M
+Nice=10
+TasksMax=16
+
+# Sandbox: what every service of the image has (tests/security/test_systemd_units.py) ...
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=disconnected
+PrivateDevices=no
+DevicePolicy=closed
+DeviceAllow=block-sr r
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+ProcSubset=pid
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+SystemCallErrorNumber=EPERM
+
+# ... and what it can do without, as pai-llm.service does, with the reasons there: calls that are known from attacks on the kernel or
+# leave something behind, any network, and whatever belongs to the other services. /run, where their connections lie, and /var, where
+# their data lies, are empty for it but for the folder of the models and that of the finished downloads, from which it takes them over.
+# Its own connection it gets from systemd, already open.
+SystemCallFilter=~memfd_create @keyring io_uring_setup io_uring_enter io_uring_register userfaultfd
+PrivateNetwork=yes
+RestrictAddressFamilies=AF_UNIX
+IPAddressDeny=any
+TemporaryFileSystem=/run:ro,noexec /var:ro,noexec
+BindPaths=/var/lib/pai-models -/var/lib/pai-downloads
+InaccessiblePaths=/dev/shm /dev/mqueue -/dev/hugepages -/media -/mnt -/srv
+PrivateIPC=yes

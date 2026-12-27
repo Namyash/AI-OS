@@ -19,13 +19,13 @@ import sys
 import threading
 from typing import Any
 
+from helper_service import errors
+from helper_service.errors import HelperError
 from installer import timeouts
 from installer.accounts import SystemFiles, require_free_name
 from installer.context import DEFAULT_WORK_DIR
 from installer.errors import CommandError, InstallerError, PlanError, SafetyError
-from installer.helper import errors
 from installer.helper.disks import DiskInfo, list_disks
-from installer.helper.errors import HelperError
 from installer.host import Host
 from installer.log import LOGGER_NAME, redact, register_secret, unregister_secret
 from installer.plan import MAX_PASSPHRASE_LENGTH, MIN_PASSPHRASE_LENGTH, PLAN_VERSION, Plan, TargetSpec, parse_plan

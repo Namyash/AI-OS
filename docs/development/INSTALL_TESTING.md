@@ -14,8 +14,8 @@ Docker (there is no hypervisor on the development machine; same reasons and cont
    successful `result` event, no failed step and the guest powering itself off. The install boot does not carry `pai.selfcheck=1`
    (the self-check powers the machine off) and masks `pai-kiosk.service` for that boot only.
 2. **Installed boot, BIOS.** QEMU boots the disk through SeaBIOS and the GRUB the installer wrote. The test watches the console for the
-   cryptsetup prompt and types the passphrase on QEMU's stdin, then requires the self-check to end with `RESULT|PASS|18/18` (the
-   sixteen checks plus `root-encrypted` and `no-live-remnants`) and the guest to power off.
+   cryptsetup prompt and types the passphrase on QEMU's stdin, then requires the self-check to end with `RESULT|PASS|21/21` (the
+   nineteen checks of a live boot plus `root-encrypted` and `no-live-remnants`) and the guest to power off.
 3. **Installed boot, UEFI.** The same through OVMF (the QEMU image installs `ovmf`; the firmware files come from QEMU's firmware
    descriptors). Skipped with the reason when the image has none or `PAI_INSTALL_UEFI=off`.
 4. **Wrong passphrases.** Three wrong passphrases are typed. The system must never reach a self-check line, a login prompt or the
@@ -42,8 +42,15 @@ person does:
 - **Then** the installed disk is booted through BIOS and the test does what a person does at its first start: the unlock prompt is on the
   **screen** (the wizard adds no `console=ttyS0` to the installed kernel line, so there is nothing on the serial console to read), it types the
   passphrase it gave the wizard, and waits for the assistant's page, failing if the installer's page appears (an installed system has no
-  helper). The 18 serial self-checks are not part of this run: they need `pai.selfcheck=1` on the installed kernel line, which only the plan
-  install adds, and that test covers them.
+  installer's helper). The self-check on the serial console is not part of this run: it needs `pai.selfcheck=1` on the installed kernel line, which only the plan
+  install adds, and that test covers it.
+- **And brings in a model.** In the installed machine's drive lies a disc that `tests/end_to_end/models_disc.py` makes with the tool a person uses. On it
+  are a letter, a file that says it has 40 GB, a model with one changed bit, and the toy model. The test goes to the page of the models by keyboard, reads why
+  the first two cannot come in, tries the damaged one, which is refused after its checksum was compared, and brings the good one in.
+- **And talks to it.** The test uses the toy model, goes back, types a question and waits for its answer. The toy model has a single sentence, so a wrong word means a
+  mistake on the way.
+- **And starts again.** `test_after_a_restart_the_model_and_the_conversation_are_still_there` boots the same disk once more, without the disc. The model has to be
+  loaded again by itself and answer another question, and the conversation from before has to be in the list of the earlier ones.
 
 A screenshot of every page is kept in `%TEMP%/pai-e2e-wizard-shots/` (PNG); the pages that show the recovery key and the typed passphrase
 (the unlock prompt) are neither kept nor described in a failure message. `PAI_INSTALL_KEEP_VOLUME=1` keeps the run's Docker volume (the installed
@@ -63,7 +70,8 @@ python -m pytest tests/end_to_end/test_install_iso.py -m e2e -s
 
 Needs Docker and an ISO that contains the installer (`PAI_ISO` or the newest `dist/*.iso`; build with `bash os/build/build-iso.sh`).
 The first run builds the QEMU image (`tests/end_to_end/Dockerfile`, which now also holds `ovmf` and a `/disks` mount point). Expect
-tens of minutes; software emulation is about ten times slower again when the host is loaded. `-s` shows the paths of the logs.
+tens of minutes; software emulation is about ten times slower again when the host is loaded. Keep the computer awake meanwhile: the time
+it sleeps counts against every time limit. `-s` shows the paths of the logs.
 `PAI_INSTALL_ECHO=1` also prints the (scrubbed) consoles live.
 
 The fast tests (no Docker) for everything pure run with the normal suite:
@@ -115,6 +123,7 @@ Logs (latest of each replaces the previous, control characters made visible): `%
 | `root-encrypted FAILED` / `no-live-remnants FAILED` | The detail names what is wrong (a `pbkdf2` slot, a leftover package, an autologin drop-in); see `BOOT_TESTING.md`. |
 | `the system came up although every passphrase was wrong` | Serious: the disk booted without the right key. |
 | `inconclusive: ...` | The negative test did not get to try three passphrases; fix the boot first. |
+| `TimeoutExpired` of a `docker` command after a negative number of seconds | The computer went to sleep during the test, and the time limit had passed when it woke up. This says nothing about the image: run the test again and keep the computer awake. |
 
 Leftovers: containers are named `pai-instharness-<step>-<pid>-<id>` and removed with `--rm` and by name on a timeout or Ctrl-C;
 volumes are `pai-instharness-vol-<pid>-<id>` and removed when the session ends. After a crash of the test process itself:

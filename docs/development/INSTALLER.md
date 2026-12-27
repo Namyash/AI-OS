@@ -81,11 +81,11 @@ that was tested and the helper adds no way to run anything else.
 
 | Module | Responsibility |
 |---|---|
-| `helper/protocol.py` | The wire protocol: operations (`state`, `disks`, `start`, `recovery-key`, `acknowledge`, `reboot`), strict per-operation fields, one answer line, never raises, never logs a request body. |
+| `helper/protocol.py` | The six operations (`state`, `disks`, `start`, `recovery-key`, `acknowledge`, `reboot`) and what each field of a request has to look like. |
 | `helper/job.py` | The one installation: phase (`idle`, `running`, `succeeded`, `failed`), progress from the engine's events, the plan (validated with `installer.plan`, so the rules for names and passphrases live in one place), the extra confirmations (typed disk name, size as shown), the recovery key's lifetime. |
 | `helper/disks.py` | Whole disks from `/sys/block`, each judged by `installer.target.resolve_target`: the wizard offers exactly what the engine would accept. |
-| `helper/server.py` | systemd socket activation (`LISTEN_FDS`), the caller's uid from `SO_PEERCRED`, a 5 s deadline for the whole request and a 16 KiB limit per connection, one connection at a time. |
-| `helper/cli.py`, `helper/errors.py` | Start-up (root only; 77 not root, 78 bad arguments or not socket-activated) and the error vocabulary (`bad-request`, `refused` with a `reason`, `wrong-phase`, `unavailable`, `internal`). |
+| `helper/cli.py` | Start-up: root only (77 when not), 78 for bad arguments or without a socket from systemd. |
+| [`helper_service`](../../helper_service/README.md) | What this helper shares with the other one, the model store: the socket from systemd, the caller's uid from `SO_PEERCRED`, a 5 s deadline for the whole request and a 16 KiB limit, one connection at a time, one answer line, and the error vocabulary (`bad-request`, `refused` with a `reason`, `wrong-phase`, `unavailable`, `internal`). It never raises and never logs a request body. |
 
 What it refuses on `start`, before anything is written: a disk the engine's safety rules refuse; a `confirm_name` that is not the disk's name; a
 `size_bytes` that is not the disk's size now (the list changed since the user looked); an invalid account name, computer name or passphrase; an account
@@ -93,8 +93,8 @@ name the image already uses; and any second start after a success (a failed run 
 `after: "none"`, default key derivation) and is mode 0600; the recovery key is the file the engine writes and is readable through `recovery-key`
 until `acknowledge` deletes it, and `reboot` is refused before that.
 
-Tests: `installer/tests/test_helper_*.py` (job, protocol, disks, server, command line) on the same fake machine, with a fake engine that plays
-scripted events; the Linux-only ones use a real Unix socket and the kernel's `SO_PEERCRED`. The units are held to the engine's sandbox by
+Tests: `installer/tests/test_helper_*.py` (job, protocol, disks, command line) on the same fake machine, with a fake engine that plays
+scripted events, and `helper_service/tests` for the shared part; the Linux-only ones use a real Unix socket and the kernel's `SO_PEERCRED`. The units are held to the engine's sandbox by
 `tests/security/test_install_wizard.py`, which also runs the real helper behind the real backend routes end to end.
 
 ## Safety rules, as implemented

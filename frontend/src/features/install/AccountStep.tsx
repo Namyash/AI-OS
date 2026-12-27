@@ -1,8 +1,8 @@
 import { useId } from 'react';
-import { StepLayout, type StepPosition } from './StepLayout';
+import { PageLayout, type PagePosition } from '../../components/PageLayout';
 
 interface AccountStepProps {
-  position: StepPosition;
+  position: PagePosition;
   username: string;
   hostname: string;
   onUsername: (value: string) => void;
@@ -30,7 +30,7 @@ export function AccountStep({
   const hostnameHint = useId();
 
   return (
-    <StepLayout
+    <PageLayout
       title="Name the account and the computer"
       icon="person"
       position={position}
@@ -88,6 +88,6 @@ export function AccountStep({
           Lowercase letters, digits and -.
         </p>
       </div>
-    </StepLayout>
+    </PageLayout>
   );
 }

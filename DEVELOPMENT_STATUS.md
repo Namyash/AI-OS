@@ -1,10 +1,10 @@
 # Development Status
 
-Last updated: 2026-12-25 (the full review of Phase 1 and the new look). Read this first when resuming. The history on `main` is `Initial commit of Private AI OS` (not made by the assistant), `Phase 1: kiosk session handoff and encrypted LUKS2 installer (M1.2-M1.5)`, `Add the install wizard (M1.5b), driven end to end through the real kiosk`, `Fix the bugs found by the full review of Phase 1, each with a test` and `Give the interface its new look, sea glass`, besides two notes about commits. `git status -sb` says how much of it is on `origin/main`.
+Last updated: 2026-12-27 (Phase 2: a first real model has run, and what it showed is corrected). Read this first when resuming; the whole picture (goal, all phases, how each step is built) is in [PROJECT_PLAN.md](PROJECT_PLAN.md). The history on `main` is `Initial commit of Private AI OS` (not made by the assistant), `Phase 1: kiosk session handoff and encrypted LUKS2 installer (M1.2-M1.5)`, `Add the install wizard (M1.5b), driven end to end through the real kiosk`, `Fix the bugs found by the full review of Phase 1, each with a test`, `Give the interface its new look, sea glass` and `Phase 2: bring in or download an AI model and talk to it (M2.1-M2.7)`, besides two notes about commits. `git status -sb` says how much of it is on `origin/main`.
 
 ## Where we are
 
-Phase 0 is complete. Phase 1 (bootable Linux foundation) is **in progress: M1.1 to M1.5b are done and verified under QEMU, including the install wizard driven end to end through the real kiosk; the only open item is the recorded manual run on VMware and VirtualBox (M1.6), which needs a person with those hypervisors.** Phase 2 (local AI) has not started and must not until Phase 1's acceptance criteria are met.
+Phase 0 is complete. Phase 1 (bootable Linux foundation) is **in progress: M1.1 to M1.5b are done and verified under QEMU, including the install wizard driven end to end through the real kiosk; the only open item is the recorded manual run on VMware and VirtualBox (M1.6), which needs a person with those hypervisors.** The owner decided on 2026-12-25 to do that run later and to go on. **Phase 2 (local AI): a person can bring in or download any AI model and talk to it. M2.1 to M2.5 and M2.7 are done and verified under QEMU, M2.6 and M2.9 in parts.** Still open there: what each model is able to do and turning texts into numbers (M2.6), the lock of the screen (M2.8), and a real model with 3 or 4 billion weights in a virtual machine (M2.9; a small one has run in a container).
 
 | Milestone | State | Evidence |
 |---|---|---|
@@ -16,7 +16,114 @@ Phase 0 is complete. Phase 1 (bootable Linux foundation) is **in progress: M1.1 
 | M1.4b kiosk, UI served by the backend, session handoff, live-login lock | Done in QEMU | Self-check 16/16 on the live ISO |
 | **M1.5 installer engine, encrypted install, boot, unlock** | **Done in QEMU (engine and test flow)** | Full install, BIOS boot, UEFI boot, wrong-passphrase test: see below |
 | **M1.5b install wizard in the kiosk** | **Done in QEMU: driven by keystrokes through the real kiosk** | Helper, backend routes, UI, units and the wizard run: see below |
+| **M2.1 engine for AI models on the image** | **Done in QEMU** | Self-check 19/19 live and 21/21 installed; integration test with attacks from the inside: see below |
+| **M2.2 does a model fit?** | **Done; answers verified on the image in QEMU** | Nine known models loaded with exactly the memory that is calculated; compared with the engine for nearly every kind: see below |
+| **M2.3 the model store, and a model as a file** | **Done in QEMU: driven by keystrokes on the installed system** | A good model comes in from a disc; a damaged one, a wrong one and one that is too large do not: see below |
+| **M2.4 downloading any model from huggingface.co** | **Done; the image was not connected to the real internet** | The whole way in real services with a made-up internet; the real huggingface.co answers our program; the gate on the image: see below |
+| **M2.5 loading and switching, M2.7 the conversation** | **Done in QEMU: driven by keystrokes on the installed system** | Question, answer, restart, answer again, the earlier conversation is there: see below |
+| M2.6 any model behind one interface, M2.9 the proof of the phase | In parts | The interface, the stand-in and the tests without a network are there; a first small real model has run: see below |
 | M1.6 VMware / VirtualBox runs | **Kit ready; the run needs a human with those hypervisors** | `docs/installation/HYPERVISORS.md` (recipes, results table), `scripts/vm/make_vmx.py` (tested) |
+
+## Phase 2, step M2.9, begun: a first real model (2026-12-27)
+
+With the owner's yes, Llama 3.2 1B Instruct (0.8 GB) was downloaded from huggingface.co by our own service, in its real unit and through the real firewall, brought in, loaded and talked to: `bash model_runtime/tests/integration/real_model.sh`.
+It lies in `dist/models`, which git ignores. All numbers, and what was tried: `docs/architecture/LOCAL_AI_DESIGN.md`, "A real model".
+
+- **It works.** The download went on after it was killed in the middle, the memory is what we said (1.11 of 1.16 GiB), the first word comes after 0.8 s, then about 10 words a second on 4 processors. 165 of 210 answers were as they should be.
+- **Three delays that our toy model could not show, all corrected, each with a test:** in a conversation longer than the model can remember, every answer began after 80 to 93 s (now 1 s); with a thread on every processor the
+  model stood nearly still as soon as anything else ran (1 to 4 tokens a second, now 11 to 12); after "Stop" the next question waited for 16 to 21 s (now 2 s). For the last one the engine reads in smaller pieces, which also
+  saves 50 to 100 MB of memory. So the calculation of the memory was measured again, with 175 kinds of models and nine known ones.
+- **Our own instruction to the model made the answers worse.** "You cannot open files … If you do not know it, say so" led a small model to refuse a translation, a summary and even a sum. The new wording says what it has to work with: 165 of 210 (79 %)
+  instead of 125 of 182 (69 %) answers as they should be.
+- **It makes things up now and then**, also what is in a file that it says it cannot open. The page now says beside the message box that answers can be wrong or made up. The test that judges the answers was too kind at first, and is now
+  tested itself, with answers that were really given.
+- **Verified:** offline run 5,520 passed, 0 failed (Python 4,706, interface 814); 455 checks in the real services (128 of the engine, 93 of the store, 25 of loading and talking, 209 of the download); 56 deliberate mistakes in the new code,
+  all noticed. A new image (641 MB; all 142 files of ours on it are the same as in the source tree): all 14 tests of the finished image passed under QEMU, and
+  one processor stays free there, on a new and on an old kind of processor; self-check 19/19 on the image and 21/21 on the installed system.
+- **Not verified:** a model with 3 or 4 billion weights, which is the size to recommend; a virtual machine; the pages in front of a real model.
+
+## Phase 2, steps M2.3 to M2.7: a model on the system, and the first conversation (2026-12-26)
+
+The owner asked for this in one piece: "make sure that user can download any of the models and load in the OS to use it". In the window, "Models" shows which models are here and whether they fit, brings one in from a disc,
+finds any model file (GGUF) on huggingface.co and downloads it after one more question, and has the assistant use one. On the first page one talks to it: the answer comes word by word and can be stopped, and
+conversations stay. How a person does it: `docs/installation/INSTALLATION.md`, "Get an AI model". How it works and why: `docs/architecture/LOCAL_AI_DESIGN.md`, section 9.
+
+| Part | Where |
+|---|---|
+| The store: reads discs by itself, checks, copies, compares the checksum, deletes. A service without any special right (`pai-models`) | `model_runtime/store`, `os/llm` |
+| The download: the only service that reaches the internet (`pai-download`), and the gate in the firewall that systemd opens for it and shuts again | `model_runtime/downloads`, `os/llm`, `os/security` |
+| Asking the engine; which model is in use, crashes, restarts; the conversation | `model_runtime/adapters`, `backend/llm`, `backend/memory` |
+| What every helper has in common: requests over a socket, who may ask, the answer. It was part of the installer; three services use it now | `helper_service` |
+| The routes `/v1/models`, `/v1/downloads`, `/v1/assistant`, `/v1/conversations`, `/v1/messages`; database migrations 0003 and 0004 | `backend/api`, `docs/development/API_DOCUMENTATION.md` |
+| The pages | `frontend/src/features/model`, `frontend/src/features/conversation` |
+
+What was verified:
+- **On the finished image** (641 MB; all 140 files of ours on it are the same as in the source tree) all 14 tests passed under QEMU. New in the wizard test, with real key presses on the system it has installed: a letter, a
+  file that claims to have gigabytes and a model with one changed bit are refused with their reasons on the screen; the toy model comes in from the disc, is used, and answers a question. After a restart, without the disc, it is
+  loaded again by itself, answers again, and the conversation of before is in the list. New in the test of the engine: the gate is shut, open for as long as somebody asks huggingface.co for something, and shut again; the
+  question leaves the machine through the name server that the network has named.
+- **In the real services** under systemd in a container (`bash model_runtime/tests/integration/run.sh`): 124 checks of the engine, 93 of the store, 25 of loading and talking, 209 of the download with a made-up
+  internet behind the real firewall. In the place of the store and of the download a stranger's program tried what it can reach: no other service, none of their data, and for the store no network.
+- **The real huggingface.co** was asked by our own program from Debian (a search and a list of files, 0.4 s). No model was downloaded.
+- **Offline run: 5,446 passed, 0 failed** (Python 4,633, interface 813). 559 deliberate mistakes in the new code were noticed; where one was not, a test was added.
+- **The rules of 82 published models** for how a conversation is to be written down were tried with the real engine: all accept ours.
+- An independent review of the store by experiment found twelve defects, trying to break the gate found two more. All are corrected, each with a test. The worst: one number in a model file could break the list of the models for
+  good; and `systemctl kill` left the gate open, because it also ends the command that shuts it.
+- **Not verified then:** a real model (one has run since: above); a download over the real internet on the image; a real drive; VMware and VirtualBox.
+
+Seen on the pictures of the image, and still open: the times on the pages are universal time (UTC), because nobody asks the person for the time zone. It is in the plan with the keyboard and the language (M6.7).
+
+What came out differently from the plan: no helper with full rights was needed, neither for the discs nor for the firewall (systemd opens the gate itself). Any model file may be used, not only those on a list of ours; the page
+shows the licence. A model that is published in several parts, as very large ones are, cannot be used yet, and none that needs an account at huggingface.co.
+
+Good to know for the next steps: the engine looks for new files only when it is asked to (`/models?reload=1`), and that wipes its note about a failed load. Loading a model that is loaded already is an error. A model file must not
+begin with `mtp-`, `dspark-` or `dflash-` or contain `mmproj`, because the engine passes over it; the store renames those. Nobody but `pai-download` may look up names: whoever gives another service a network later has to
+answer that for it (`os/security/rootfs/etc/nftables.conf`). A new helper needs only its operations: `helper_service/README.md`.
+
+## Phase 2, step M2.2: does a model fit? (2026-12-26)
+
+`model_runtime/manager`, on the image at `/opt/pai/model_runtime`. `python3 -m model_runtime.manager <model file>` says whether a model fits into this computer and how long a conversation may get. The rules, the
+table of known models and all measurements: `docs/architecture/LOCAL_AI_DESIGN.md`, section 9.
+
+What was verified:
+- **Known models** (`bash model_runtime/tests/integration/fit.sh all`): nine models with up to 8 billion parameters, each in the real service with exactly the memory we say it needs. Each worked through a conversation that filled
+  everything; with a tenth less than it used, none did. We say 1 to 5 % more than is used. The files have the build of the published models and empty weights; no real model had run yet.
+- **Every kind** (the same command): our reader understands a file of each of the 156 kinds the engine's test program can save, and the 19 real dictionaries of published models that come with the engine's source; we do not say less than the engine for the 175 kinds it can build, 174 of them in three sizes, but for four with a named reason.
+- **The image** (641 MB; every file of ours on it compared with the source tree): asked from inside the backend's sandbox, on a new and on an old processor, the answer agrees with what the machine says about itself. All 13 tests of the finished image passed; self-check 19/19 on the image and 21/21 on the installed system, through BIOS and UEFI.
+- **Offline run: 4,137 passed, 0 failed** (Python 3,722, interface 415). 107 deliberate mistakes in the new code were all noticed.
+- An independent review found four kinds of models for which we said too little, and led to the comparison in real size, which found a fifth. All five are corrected.
+
+What the measurements changed in M2.1: the engine no longer maps the model file (`--load-mode none`), keeps two copies of what it cannot undo instead of 32 (`--ctx-checkpoints 2`), and may use 85 % of the memory
+instead of 75 %. Compressed memory (zram) was measured and is not used: it would gain 30 MB.
+
+Good to know for the next steps: `read_head` raises `ModelFileError` with a stable `reason` and a sentence for a person (M2.3 shows it); `Machine.available` counts a loaded model as free, because only one is loaded
+at a time; the engine's own numbers in `GET /models` are the second opinion for kinds we do not know yet (M2.5).
+
+## Phase 2, step M2.1: the engine for AI models (2026-12-25)
+
+llama.cpp 1.2.0 (`llama-server`) is compiled while the image is built and runs as the service `pai-llm`, locked in as if it were already taken over. Design, reasons and the
+next steps: `docs/architecture/LOCAL_AI_DESIGN.md`; the image component is `os/llm`; what a model file is and how it answers is tested with the toy model in `model_runtime/tests`.
+
+What was verified:
+- **The ISO** (641 MB): all 13 tests of the finished image passed under QEMU. The self-check reports 19/19 on the image and 21/21 on the system it installed, started through BIOS and UEFI. New is
+  `tests/end_to_end/test_engine_iso.py`: the engine on the image loads the toy model and answers word for word, on everything QEMU can imitate and on a processor of 2006, and from inside its
+  network nothing can be reached. The start menu, the unattended installation, the wizard and the wrong passphrases pass as before. All 87 files that are copied from this repository as they are (22 of the system, 65 of our code) and the 30 files of the engine are on the image unchanged.
+- **The real engine in the real service** under Debian's systemd in a container, `bash model_runtime/tests/integration/run.sh`: 122 checks (a conversation, damaged models, crashes, too little memory, an
+  imitated processor of 2006, and a stranger's program in the engine's place that tries 31 ways out: inside the cage none works, without it all but one do). 29 locks were taken away one at a time; the test noticed each.
+- **Offline run: 3,905 passed, 0 failed** (Python 3,490, interface 415). 74 deliberate mistakes in the recipe, the service, the accounts and the self-check were all noticed.
+- Not verified in this step: a real model, VMware, VirtualBox, real hardware.
+
+An independent review of the finished step (four reviewers, and others who tried to refute what they found) showed that the first version was weaker than its description. Found there or by attacking
+the service, and closed, each with a test:
+- **The cage:** a program could be started from `/tmp`, from memory, or from among the system's libraries; folders the backend makes later were hidden only by their permissions; the connections of other
+  services were visible, one of which looks up internet names for anybody; shared memory outlived the service; the folder of the connection could be filled.
+- **The log:** a question the engine cannot read was written into the system's log in full. Only the reasons for a failed start get in now.
+- **The recipe:** two of the hardening options never reached the compiler, because cmake does not know `CPPFLAGS`; the build now looks for them in the finished program. The licences of four pieces of
+  other people's code inside the engine, and two notices that are only in its source files, would have been left behind.
+- **The self-check and the kiosk:** a check program that is killed leaves its exit status in the message; when the browser dies while the launcher talks to it, the log always says how it ended.
+
+Good to know for the next steps: the engine leaves its connection file behind and cannot start while an old one is there (the service removes the folder at every stop, a crash included); after a failed load it
+forgets that it failed as soon as it is asked to look for new files.
 
 ## Full review of Phase 1 (2026-12-24)
 
@@ -44,8 +151,8 @@ What was found and fixed, by area (the list is in `CHANGELOG.md`, "found by the 
   shared-folder client could not fail; the installer's real-tools test hid a crash of its helper thread.
 
 What was verified, all on the final code:
-- Offline run on Debian 13 (Python 3.13, Node 20.19, no network, not root): **3,816 passed, 0 failed** (Python 3,401: backend 969, kiosk 374,
-  installer 666, security 501, boot harness 656, self-check script 223, pictures 9, as root 3; interface 415, with typecheck, lint and build). 99% of the lines and
+- Offline run on Debian 13 (Python 3.13, Node 20.19, no network, not root): **3,821 passed, 0 failed** (Python 3,406: backend 969, kiosk 374,
+  installer 666, security 506, boot harness 656, self-check script 223, pictures 9, as root 3; interface 415, with typecheck, lint and build). 99% of the lines and
   branches of the Python code are run by a test; the rest is mostly interface stubs and program entry points.
 - 145 deliberate breakages (87 in the system and its tools, 58 in the interface), each undoing one fix or one rule, were each noticed by a test.
 - Every Python suite also passes on two or three processors shared with ten busy programs. Four tests had failed once on the busy machine because they
@@ -142,7 +249,7 @@ Real bugs found only by the real install and fixed at the root (each has a regre
 
 ## What was verified (other)
 
-(Numbers of M1.5, kept as a record; the current ones are in "Full review of Phase 1" above.)
+(Numbers of M1.5, kept as a record; the current ones are in the first section above.)
 
 - Full default suite on the Windows dev host: **2280 passed, 90 skipped, 6 deselected, 1 failed, 17 errors** in 11m41s. All 18 non-passing results are in `tests/end_to_end/test_installer_component.py`, which runs Linux shell scripts under Git Bash: they fail only on this host (Git Bash maps `/tmp` to a Windows path, and `python3` is not on PATH there). The same tests pass on Debian (next line). Ruff check and format clean (190 files).
 - Backend, kiosk, installer, security and the fast end-to-end tests inside `debian:trixie-slim` (Python 3.13.5, Debian's python3-fastapi/uvicorn/pydantic, Node, non-root): **1981 passed, 4 skipped, 0 failed** (the skips need root).
@@ -179,7 +286,7 @@ See the "Known gaps" table in `docs/security/SECURITY.md`. New with M1.5b: insta
 
 - The account's 5-hour and weekly usage limits stopped large agent runs several times. Prefer few focused agents; run builds and boots directly; resume stopped agents from their saved state; finish small remaining work directly.
 - Real runs found what unit tests could not (four bugs in the install flow). Reproducing a failure in a container with the real unit under real systemd took minutes where a rebuild cycle takes 25.
-- The tests to trust are `scripts/test/run-offline.sh` (about 5 minutes) and, for a release, the three commands under "What it leaves out" in
+- The tests to trust are `scripts/test/run-offline.sh` (about 5 minutes) and, for a release, the four commands under "What it leaves out" in
   `docs/development/DEVELOPMENT.md`. A test that fails once on a busy machine is worth a look: of nine in the full review, one was a real bug in the
   installer, and the others were tests that gave up too early. The installer's real-tools test cannot run twice at the same time (one mapping name per kernel).
 - Two boot tests at once are possible since the kiosk waits longer for the browser (2026-12-24: 1 h 28 min and 1 h 16 min side by side, all passed;
@@ -191,4 +298,4 @@ See the "Known gaps" table in `docs/security/SECURITY.md`. New with M1.5b: insta
 
 ## Next recommended milestone
 
-Run the hypervisor kit (`docs/installation/HYPERVISORS.md`) on VMware and VirtualBox and fill in its results table: that closes Phase 1. Then Phase 2 (local models), where the question of how a person signs in to the assistant is first needed. Consider committing and pushing the work first.
+M2.9 of `PROJECT_PLAN.md` goes on: a real model with 3 or 4 billion weights (2 to 2.5 GB, which needs the owner's yes again); then M2.8, the lock of the screen. Whenever it suits the owner: run the hypervisor kit (`docs/installation/HYPERVISORS.md`) on VMware and VirtualBox and fill in its results table, which closes Phase 1.

@@ -8,10 +8,6 @@
   line-height: 1.5;
 }
 
-.app-header p {
-  margin: 0;
-}
-
 .app-header__title {
   margin: 0 var(--space-3) 0 0;
   font-size: var(--text-body);
@@ -19,13 +15,29 @@
   letter-spacing: -0.01em;
 }
 
-.app-header__state {
+.app-header__model {
   display: flex;
+  flex-wrap: wrap;
+  gap: 0 var(--space-2);
   align-items: center;
-  gap: var(--space-2);
+  min-width: 0;
+}
+
+/* The name of a model can be of any length. All of it stands on the page of the models. */
+.app-header__label {
+  max-width: 24rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .app-header__reason {
+  margin-left: var(--space-1);
   color: var(--ink-muted);
   font-size: var(--text-small);
+}
+
+/* With a sentence in it, which may need a second line, the capsule becomes a pane, or its text would run into the round ends. */
+.app-header:has(.app-header__reason) {
+  --glass-radius: var(--radius-well);
 }

@@ -238,6 +238,7 @@ def test_writing_to_a_browser_that_stopped_reading_is_an_error_not_a_hang(pair: 
     peer.reads = -1
     with pytest.raises(CdpError, match="DevTools pipe to the browser is closed"):
         client.call("Browser.getVersion", timeout=5)
+    assert client.closed, "the launcher asks this to find out whether the browser has gone"
 
 
 @pytest.mark.parametrize("garbage", [b"not json", b"{broken", b"\xff\xfe", b"[1,2]", b'"text"', b"123", b"null"])

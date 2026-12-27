@@ -12,6 +12,7 @@ from fastapi import FastAPI
 from backend import __main__ as entrypoint
 from backend.core.config import Settings
 from backend.core.exit_codes import EXIT_CONFIG, EXIT_REFUSED_ROOT, EXIT_STARTUP_FAILED
+from backend.tests.settings_support import settings_environment
 
 
 class FakeListener:
@@ -76,17 +77,6 @@ def _pretend_euid(monkeypatch: pytest.MonkeyPatch, euid: int) -> None:
     monkeypatch.setattr(os, "geteuid", lambda: euid, raising=False)
 
 
-def _environment(tmp_path: Path, **extra: str) -> dict[str, str]:
-    return {
-        "PAI_DATA_DIR": str(tmp_path / "state"),
-        "PAI_TOKEN_FILE": str(tmp_path / "run" / "token"),
-        "PAI_ENDPOINT_FILE": str(tmp_path / "run" / "endpoint"),
-        "PAI_STATIC_DIR": str(tmp_path / "ui"),
-        "PAI_INSTALL_SOCKET": str(tmp_path / "run" / "install.sock"),
-        **extra,
-    }
-
-
 # ------------------------------------------------------------------ root refusal
 def test_refuses_to_run_as_root(
     monkeypatch: pytest.MonkeyPatch,
@@ -95,7 +85,7 @@ def test_refuses_to_run_as_root(
     tmp_path: Path,
 ) -> None:
     _pretend_euid(monkeypatch, 0)
-    assert entrypoint.main(_environment(tmp_path)) == EXIT_REFUSED_ROOT
+    assert entrypoint.main(settings_environment(tmp_path)) == EXIT_REFUSED_ROOT
     assert "refusing to run as root" in capsys.readouterr().err
     assert uvicorn_spy.configs == []
     assert not (tmp_path / "state").exists(), "nothing may be created before the root check"
@@ -105,7 +95,7 @@ def test_there_is_no_override_for_the_root_refusal(
     monkeypatch: pytest.MonkeyPatch, uvicorn_spy: UvicornSpy, tmp_path: Path
 ) -> None:
     _pretend_euid(monkeypatch, 0)
-    environment = _environment(tmp_path, PAI_ALLOW_ROOT="1", PAI_FORCE="yes", ALLOW_ROOT="1")
+    environment = settings_environment(tmp_path, PAI_ALLOW_ROOT="1", PAI_FORCE="yes", ALLOW_ROOT="1")
     assert entrypoint.main(environment) == EXIT_REFUSED_ROOT
     assert uvicorn_spy.configs == []
 
@@ -114,7 +104,7 @@ def test_the_root_check_is_skipped_only_where_the_platform_has_no_euid(
     monkeypatch: pytest.MonkeyPatch, uvicorn_spy: UvicornSpy, configured_logging: list[str], tmp_path: Path
 ) -> None:
     monkeypatch.delattr(os, "geteuid", raising=False)
-    assert entrypoint.main(_environment(tmp_path)) == 0
+    assert entrypoint.main(settings_environment(tmp_path)) == 0
     assert len(uvicorn_spy.configs) == 1
 
 
@@ -126,7 +116,7 @@ def test_invalid_configuration_exits_with_a_message_naming_the_variable(
     tmp_path: Path,
 ) -> None:
     _pretend_euid(monkeypatch, 1000)
-    assert entrypoint.main(_environment(tmp_path, PAI_HOST="0.0.0.0")) == EXIT_CONFIG  # noqa: S104
+    assert entrypoint.main(settings_environment(tmp_path, PAI_HOST="0.0.0.0")) == EXIT_CONFIG  # noqa: S104
     assert "PAI_HOST" in capsys.readouterr().err
     assert uvicorn_spy.configs == []
 
@@ -136,7 +126,7 @@ def test_uvicorn_is_started_with_the_hardened_options(
     monkeypatch: pytest.MonkeyPatch, uvicorn_spy: UvicornSpy, configured_logging: list[str], tmp_path: Path
 ) -> None:
     _pretend_euid(monkeypatch, 1000)
-    environment = _environment(tmp_path, PAI_HOST="::1", PAI_PORT="9001", PAI_LOG_LEVEL="warning")
+    environment = settings_environment(tmp_path, PAI_HOST="::1", PAI_PORT="9001", PAI_LOG_LEVEL="warning")
     assert entrypoint.main(environment) == 0
 
     ((app, options),) = uvicorn_spy.configs
@@ -166,7 +156,7 @@ def test_the_app_it_serves_is_built_from_the_loaded_settings(
     monkeypatch.setattr(
         entrypoint, "create_app", lambda settings: (built.append(settings), real_create_app(settings))[1]
     )
-    entrypoint.main(_environment(tmp_path, PAI_PORT="9002"))
+    entrypoint.main(settings_environment(tmp_path, PAI_PORT="9002"))
     assert [s.port for s in built] == [9002]
 
 
@@ -176,7 +166,7 @@ def test_the_port_is_bound_and_listening_before_the_application_starts(
 ) -> None:
     # Startup publishes the token, so the listener must already be ours when it runs.
     _pretend_euid(monkeypatch, 1000)
-    assert entrypoint.main(_environment(tmp_path)) == 0
+    assert entrypoint.main(settings_environment(tmp_path)) == 0
     assert uvicorn_spy.events == ["bind", "listen:2048", "run"]
     assert uvicorn_spy.served_sockets == [uvicorn_spy.listener]
 
@@ -186,7 +176,7 @@ def test_a_server_that_never_started_is_not_a_clean_exit(
 ) -> None:
     _pretend_euid(monkeypatch, 1000)
     uvicorn_spy.started = False  # for example the lifespan startup raised
-    assert entrypoint.main(_environment(tmp_path)) == EXIT_STARTUP_FAILED
+    assert entrypoint.main(settings_environment(tmp_path)) == EXIT_STARTUP_FAILED
 
 
 def test_a_port_that_cannot_be_bound_is_a_startup_failure_and_nothing_is_served(
@@ -194,5 +184,5 @@ def test_a_port_that_cannot_be_bound_is_a_startup_failure_and_nothing_is_served(
 ) -> None:
     _pretend_euid(monkeypatch, 1000)
     uvicorn_spy.bind_exit_status = 1  # uvicorn 0.32 (Debian trixie) exits 1 here, newer versions 3
-    assert entrypoint.main(_environment(tmp_path)) == EXIT_STARTUP_FAILED
+    assert entrypoint.main(settings_environment(tmp_path)) == EXIT_STARTUP_FAILED
     assert uvicorn_spy.events == ["bind"], "the application must not start when the port is not ours"

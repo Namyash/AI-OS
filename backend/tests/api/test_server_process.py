@@ -17,6 +17,7 @@ import httpx
 import pytest
 
 from backend.core.exit_codes import EXIT_STARTUP_FAILED
+from backend.tests.settings_support import settings_environment
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 STARTUP_TIMEOUT_SECONDS = 30
@@ -59,13 +60,12 @@ def _launch(
     stdout_path, stderr_path = root / "stdout.log", root / "stderr.log"
     environment = {
         **os.environ,
+        **settings_environment(root),
         "PAI_HOST": host,
         "PAI_PORT": str(port),
         "PAI_DATA_DIR": str(data_dir or root / "state"),
         "PAI_TOKEN_FILE": str(token_file),
-        "PAI_ENDPOINT_FILE": str(root / "run" / "endpoint"),
         "PAI_STATIC_DIR": str(static_dir or root / "ui"),
-        "PAI_INSTALL_SOCKET": str(root / "run" / "install.sock"),
         "PAI_LOG_LEVEL": "info",
     }
     with stdout_path.open("wb") as out, stderr_path.open("wb") as err:

@@ -61,7 +61,7 @@ describe('the target has no graphics card, so the processor draws every frame', 
   });
 
   it('so all pages of the wizard have one size: a pane of another size would have to be drawn while the installer works', () => {
-    expect(rules.find(({ selector }) => selector === '.sheet:has(.step)')?.body).toMatch(/min-height:\s*min\(100%/);
+    expect(rules.find(({ selector }) => selector === '.sheet:has(.page)')?.body).toMatch(/min-height:\s*min\(100%/);
   });
 
   it('and an area fades at its edges only where there is something to scroll', () => {
@@ -72,6 +72,16 @@ describe('the target has no graphics card, so the processor draws every frame', 
 
   it('and what stands on a pane has a layer of its own, or each change of it would draw the glass again', () => {
     expect(rules.find(({ selector }) => selector === '.glass > *')?.body).toMatch(/will-change:\s*transform/);
+  });
+
+  it('and a new word of an answer has nothing laid out again but its own message', () => {
+    const contained = (name: string) =>
+      /contain:\s*(\w+)/.exec(rules.find(({ selector }) => selector === name)?.body ?? '');
+
+    expect(contained('.conversation .sheet__scroll')?.[1]).toBe('strict');
+    expect(contained('.message')?.[1]).toBe('content');
+    // Which is only right as long as the pane has the same size whatever stands on it.
+    expect(rules.find(({ selector }) => selector === '.conversation > .sheet')?.body).toMatch(/flex:\s*1 1 0;/);
   });
 });
 
@@ -119,9 +129,19 @@ describe('an area that scrolls', () => {
 });
 
 describe('the words of another program, which may be longer than the line', () => {
-  it('are broken anywhere, or they would push the page wider than the screen', () => {
-    const detail = rules.find(({ selector }) => selector === '.note__detail');
+  it.each([
+    ['why something went wrong', '.note__detail'],
+    ['a message', '.message__text > p'],
+    ['code in a message', '.message__code'],
+    ['the name of the model in the heading', '.empty-state__heading'],
+    ['the title of a conversation', '.earlier__about > p'],
+  ])('are broken anywhere, or they would push the page wider than the screen: %s', (_name, name) => {
+    expect(rules.find(({ selector }) => selector === name)?.body).toMatch(/overflow-wrap:\s*anywhere/);
+  });
 
-    expect(detail?.body).toMatch(/overflow-wrap:\s*anywhere/);
+  it('keep the breaks and the spaces that a message has', () => {
+    for (const name of ['.message__text > p', '.message__code']) {
+      expect(rules.find(({ selector }) => selector === name)?.body, name).toMatch(/white-space:\s*pre-wrap/);
+    }
   });
 });

@@ -26,6 +26,7 @@ from backend.core.config import (
     host_literal,
     load_settings,
 )
+from backend.tests.settings_support import settings_environment
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 BACKEND_UNIT = REPO_ROOT / "os" / "systemd" / "rootfs" / "etc" / "systemd" / "system" / "pai-backend.service"
@@ -34,16 +35,7 @@ posix_only = pytest.mark.skipif(os.name != "posix", reason="the default paths ar
 not_posix = pytest.mark.skipif(os.name == "posix", reason="covers hosts where the Linux default paths are not absolute")
 
 
-def _environment(tmp_path: Path, **extra: str) -> dict[str, str]:
-    """Valid paths for this platform, so a test about one variable does not depend on the Linux defaults."""
-    return {
-        "PAI_DATA_DIR": str(tmp_path / "data"),
-        "PAI_TOKEN_FILE": str(tmp_path / "run" / "token"),
-        "PAI_ENDPOINT_FILE": str(tmp_path / "run" / "endpoint"),
-        "PAI_STATIC_DIR": str(tmp_path / "ui"),
-        "PAI_INSTALL_SOCKET": str(tmp_path / "run" / "install.sock"),
-        **extra,
-    }
+PATH_VARIABLES = tuple(settings_environment(Path()))
 
 
 def test_defaults_come_from_one_place() -> None:
@@ -77,7 +69,7 @@ def test_linux_default_paths_are_refused_not_resolved_under_the_drive_root() -> 
     # whichever drive is current.
     with pytest.raises(ConfigError) as caught:
         load_settings({})
-    for variable in ("PAI_DATA_DIR", "PAI_TOKEN_FILE", "PAI_ENDPOINT_FILE", "PAI_STATIC_DIR", "PAI_INSTALL_SOCKET"):
+    for variable in PATH_VARIABLES:
         assert variable in str(caught.value)
 
 
@@ -94,8 +86,8 @@ def test_the_data_directory_is_private_to_the_service_account() -> None:
 
 
 def test_database_path_is_derived_from_data_dir(tmp_path: Path) -> None:
-    settings = load_settings(_environment(tmp_path))
-    assert settings.database_path == tmp_path / "data" / DATABASE_FILENAME
+    settings = load_settings(settings_environment(tmp_path))
+    assert settings.database_path == tmp_path / "state" / DATABASE_FILENAME
 
 
 def test_every_field_is_read_from_its_environment_variable(tmp_path: Path) -> None:
@@ -108,6 +100,11 @@ def test_every_field_is_read_from_its_environment_variable(tmp_path: Path) -> No
             "PAI_ENDPOINT_FILE": str(tmp_path / "run" / "where"),
             "PAI_STATIC_DIR": str(tmp_path / "www"),
             "PAI_INSTALL_SOCKET": str(tmp_path / "run" / "installer"),
+            "PAI_MODELS_SOCKET": str(tmp_path / "run" / "store"),
+            "PAI_DOWNLOADS_SOCKET": str(tmp_path / "run" / "download"),
+            "PAI_DOWNLOADS_STATE": str(tmp_path / "note"),
+            "PAI_MODELS_DIR": str(tmp_path / "gguf"),
+            "PAI_ENGINE_SOCKET": str(tmp_path / "engine.sock"),
             "PAI_SESSION_TTL": "7200",
             "PAI_LOG_LEVEL": "DEBUG",
         }
@@ -119,20 +116,25 @@ def test_every_field_is_read_from_its_environment_variable(tmp_path: Path) -> No
     assert settings.endpoint_file == tmp_path / "run" / "where"
     assert settings.static_dir == tmp_path / "www"
     assert settings.install_socket == tmp_path / "run" / "installer"
+    assert settings.models_socket == tmp_path / "run" / "store"
+    assert settings.downloads_socket == tmp_path / "run" / "download"
+    assert settings.downloads_state == tmp_path / "note"
+    assert settings.models_dir == tmp_path / "gguf"
+    assert settings.engine_socket == tmp_path / "engine.sock"
     assert settings.session_ttl == 7200
     assert settings.log_level == "debug"
 
 
 def test_unrelated_and_build_time_variables_are_ignored(tmp_path: Path) -> None:
     # The ISO build inputs share the PAI_ prefix, so an unknown PAI_ variable must not be an error.
-    environment = _environment(tmp_path)
+    environment = settings_environment(tmp_path)
     noisy = {**environment, "PAI_DISTRIBUTION": "trixie", "PAI_ARCH": "amd64", "PATH": "/usr/bin"}
     assert load_settings(noisy) == load_settings(environment)
 
 
 @pytest.mark.parametrize("host", ["127.0.0.1", "127.0.0.2", "127.255.255.254", "::1"])
 def test_loopback_hosts_are_accepted(tmp_path: Path, host: str) -> None:
-    assert load_settings(_environment(tmp_path, PAI_HOST=host)).host == host
+    assert load_settings(settings_environment(tmp_path, PAI_HOST=host)).host == host
 
 
 @pytest.mark.parametrize(
@@ -167,13 +169,11 @@ def test_invalid_ports_are_rejected(port: str) -> None:
         load_settings({"PAI_PORT": port})
 
 
-@pytest.mark.parametrize(
-    "variable", ["PAI_DATA_DIR", "PAI_TOKEN_FILE", "PAI_ENDPOINT_FILE", "PAI_STATIC_DIR", "PAI_INSTALL_SOCKET"]
-)
+@pytest.mark.parametrize("variable", PATH_VARIABLES)
 @pytest.mark.parametrize("value", ["relative/path", "", "."])
 def test_relative_paths_are_rejected(tmp_path: Path, variable: str, value: str) -> None:
     with pytest.raises(ConfigError, match=f"{variable}: must be an absolute path"):
-        load_settings({**_environment(tmp_path), variable: value})
+        load_settings({**settings_environment(tmp_path), variable: value})
 
 
 @pytest.mark.parametrize("level", ["verbose", "", "10", "trace"])
@@ -192,7 +192,7 @@ def test_every_problem_is_reported_and_names_its_variable() -> None:
 
 
 def test_settings_are_immutable(tmp_path: Path) -> None:
-    settings = load_settings(_environment(tmp_path))
+    settings = load_settings(settings_environment(tmp_path))
     with pytest.raises(ValidationError):
         settings.host = "127.0.0.2"  # type: ignore[misc]
 
@@ -207,14 +207,14 @@ def test_the_endpoint_file_must_not_be_the_token_file(tmp_path: Path) -> None:
     # Both are published by replacing the file at the path: one would overwrite the other.
     same = str(tmp_path / "run" / "token")
     with pytest.raises(ConfigError, match="PAI_ENDPOINT_FILE: must not be the same file as PAI_TOKEN_FILE"):
-        load_settings(_environment(tmp_path, PAI_ENDPOINT_FILE=same))
+        load_settings(settings_environment(tmp_path, PAI_ENDPOINT_FILE=same))
 
 
 @pytest.mark.parametrize("variable", ["token_file", "data_dir"])
 @pytest.mark.parametrize("where", ["itself", "parent", "root"])
 def test_the_ui_directory_may_not_contain_the_token_or_the_data(tmp_path: Path, variable: str, where: str) -> None:
     # Everything under the UI directory is served to the browser, whose page scripts must never see either.
-    environment = _environment(tmp_path)
+    environment = settings_environment(tmp_path)
     secret = Path(environment[f"PAI_{variable.upper()}"])
     served = {"itself": secret, "parent": secret.parent, "root": Path(secret.anchor)}[where]
     # A directory that holds both names the first of them; one that is only one of them names that one.
@@ -224,14 +224,14 @@ def test_the_ui_directory_may_not_contain_the_token_or_the_data(tmp_path: Path, 
 
 
 def test_the_ui_directory_may_sit_next_to_or_inside_the_data(tmp_path: Path) -> None:
-    environment = _environment(tmp_path)
+    environment = settings_environment(tmp_path)
     for allowed in (tmp_path / "www", Path(environment["PAI_DATA_DIR"]) / "ui", tmp_path / "run" / "ui"):
         assert load_settings({**environment, "PAI_STATIC_DIR": str(allowed)}).static_dir == allowed
 
 
 @pytest.mark.skipif(os.name == "nt", reason="creating symbolic links needs a privilege on Windows")
 def test_a_symbolic_link_does_not_hide_the_token_from_the_ui_check(tmp_path: Path) -> None:
-    environment = _environment(tmp_path)
+    environment = settings_environment(tmp_path)
     link = tmp_path / "innocent-looking"
     Path(environment["PAI_TOKEN_FILE"]).parent.mkdir(parents=True)
     link.symlink_to(Path(environment["PAI_TOKEN_FILE"]).parent)
@@ -241,13 +241,13 @@ def test_a_symbolic_link_does_not_hide_the_token_from_the_ui_check(tmp_path: Pat
 
 @pytest.mark.parametrize("ttl", [str(MIN_SESSION_TTL), "3600", str(DEFAULT_SESSION_TTL), str(MAX_SESSION_TTL)])
 def test_session_lifetimes_inside_the_range_are_accepted(tmp_path: Path, ttl: str) -> None:
-    assert load_settings(_environment(tmp_path, PAI_SESSION_TTL=ttl)).session_ttl == int(ttl)
+    assert load_settings(settings_environment(tmp_path, PAI_SESSION_TTL=ttl)).session_ttl == int(ttl)
 
 
 @pytest.mark.parametrize("ttl", ["0", "59", "-1", str(MAX_SESSION_TTL + 1), "abc", "", "1.5", "12h", "nan"])
 def test_session_lifetimes_outside_the_range_or_not_whole_seconds_are_rejected(tmp_path: Path, ttl: str) -> None:
     with pytest.raises(ConfigError, match="PAI_SESSION_TTL"):
-        load_settings(_environment(tmp_path, PAI_SESSION_TTL=ttl))
+        load_settings(settings_environment(tmp_path, PAI_SESSION_TTL=ttl))
 
 
 @pytest.mark.parametrize(
@@ -260,7 +260,7 @@ def test_session_lifetimes_outside_the_range_or_not_whole_seconds_are_rejected(t
     ],
 )
 def test_the_endpoint_url_is_the_origin_the_service_listens_on(tmp_path: Path, host: str, port: int, url: str) -> None:
-    assert load_settings(_environment(tmp_path, PAI_HOST=host, PAI_PORT=str(port))).endpoint_url == url
+    assert load_settings(settings_environment(tmp_path, PAI_HOST=host, PAI_PORT=str(port))).endpoint_url == url
 
 
 def test_ipv6_host_literals_are_bracketed_for_urls_and_host_headers() -> None:

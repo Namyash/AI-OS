@@ -15,11 +15,13 @@ real `nft` printed for that nftables.conf, fixtures/nft_ruleset_shipped.json).
 
 from __future__ import annotations
 
+import errno
 import json
 import os
 import re
 import secrets
 import shutil
+import socket
 from collections.abc import Callable, Iterator, Mapping
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass, field
@@ -37,6 +39,8 @@ from tests.end_to_end.selfcheck_sim import (
     BROWSER_PID,
     CONNECTED_LABEL,
     CREDENTIAL_LENGTH,
+    DOWNLOAD_GATE,
+    DOWNLOAD_UNIT,
     HEALTHY_CHAINS,
     HEALTHY_RULES,
     IMAGE_ETC,
@@ -48,6 +52,12 @@ from tests.end_to_end.selfcheck_sim import (
     LIVE_CMDLINE_WORD,
     LIVE_MEDIUM_MOUNT,
     LIVE_USER_FULL_NAME,
+    LLM_PID,
+    LLM_SOCKET,
+    LLM_UID,
+    LLM_UNIT,
+    LLM_USER,
+    MACHINE_NETWORK,
     MATCH,
     MAX_CREDENTIAL_CANDIDATES,
     REQUIRED_LUKS_KDF,
@@ -67,6 +77,7 @@ from tests.end_to_end.selfcheck_sim import (
     chain,
     chain_regular,
     conf_with,
+    download_gate,
     health_body,
     ipv4_hex,
     ipv6_hex,
@@ -76,7 +87,10 @@ from tests.end_to_end.selfcheck_sim import (
 )
 
 ALL_CHECKS = REQUIRED_CHECKS  # the script's order; test_selfcheck_wiring keeps it equal to the script's CHECKS table
-pytestmark = pytest.mark.skipif(BASH is None, reason="no working bash on this machine")
+pytestmark = pytest.mark.skipif(
+    BASH is None or not hasattr(socket, "AF_UNIX"),
+    reason="needs a working bash, and Unix sockets for the simulated engine",
+)
 
 MAX_PARALLEL_RUNS = 8  # runs of the script started together; each is mostly waiting for child processes
 
@@ -92,6 +106,8 @@ BACKEND_PROBE_CHECKS = (
 )
 # The checks that need the kiosk probe's answer.
 KIOSK_PROBE_CHECKS = ("kiosk-active", "kiosk-ready")
+# The checks of the engine for AI models.
+LLM_CHECKS = ("llm-answers", "llm-no-network", "llm-unprivileged")
 BACKEND_FACT_OF = {
     "backend-active": "ready",
     "backend-loopback-only": "loopback",
@@ -118,6 +134,24 @@ class Scenario:
 
 
 # ---- arranging a machine ---------------------------------------------------------------------------------------------
+
+
+OPEN_GATE = [{"elem": {"val": port, "timeout": 90000, "expires": 89999}} for port in (53, 443)]
+
+
+def _gate_while(state: str, *elements: object, then: str | None = None) -> Callable[[Sim], None]:
+    """What is in the gate of the firewall, and what systemd says about the service it is for. ``then``: what it says
+    when it is asked a second time."""
+
+    def arrange(sim: Sim) -> None:
+        sim.set_nft(*HEALTHY_CHAINS, sets=(download_gate(*elements),))
+        sim.write(sim.state / f"unit.{DOWNLOAD_UNIT}", state)
+        if then is not None:  # nft is asked in between
+            nft = sim.bin / "nft"
+            change = f'echo {then} > "$SIM_STATE/unit.{DOWNLOAD_UNIT}"'
+            sim.write(nft, nft.read_text(encoding="utf-8").replace("cat ", f"{change}\ncat ", 1))
+
+    return arrange
 
 
 def _nft_policy(hook: str, policy: str) -> Callable[[Sim], None]:
@@ -200,6 +234,32 @@ def _unit_is_not_up(reason: str) -> dict[str, str]:
 def _kiosk_is_not_up(reason: str) -> dict[str, str]:
     """What fails when the kiosk unit cannot be examined: both of its checks say why."""
     return dict.fromkeys(KIOSK_PROBE_CHECKS, reason)
+
+
+def _llm_unit(**properties: str) -> Callable[[Sim], None]:
+    return lambda s: s.set_llm_unit(**properties)
+
+
+def _llm_is_not_up(reason: str) -> dict[str, str]:
+    """What fails when the engine's unit cannot be examined: all of its checks say why."""
+    return dict.fromkeys(LLM_CHECKS, reason)
+
+
+def _engine(path: str, status: int | None, body: bytes = b"") -> Callable[[Sim], None]:
+    """The engine answers this path like that."""
+    return lambda s: s.engine.replies.update({path: Reply(status, body)})
+
+
+def _engine_probe_is_killed(sim: Sim) -> None:
+    """The kernel ends the python3 process that asks the engine, as it does when memory runs out."""
+    python = sim.bin / "python3"
+    first, rest = python.read_text(encoding="utf-8").split("\n", 1)
+    its_program = '"class Engine("'  # the probe of the backend is given the engine's connection too, in its settings
+    sim.write(python, f'{first}\ncase "$*" in *{its_program}*) kill -KILL $$ ;; esac\n{rest}')
+
+
+def _engine_not_ready_for(questions: int) -> Callable[[Sim], None]:
+    return lambda s: setattr(s.engine, "not_ready_for", questions)
 
 
 LEAK_PID = 7001  # a process that a scenario adds to the machine
@@ -461,6 +521,7 @@ def _verify_the_shipped_configuration(run: Run) -> None:
     assert "vboxsf" in run.results["modules-blocked"].detail
     assert "input=1, forward=1, output=1" in run.results["nft-default-drop"].detail
     assert "3 configured base chains loaded as declared" in run.results["nft-default-drop"].detail
+    assert "the gate for downloads is shut" in run.results["nft-default-drop"].detail
 
 
 def _verify_installed_healthy(run: Run) -> None:
@@ -652,6 +713,63 @@ SCENARIOS: list[Scenario] = [
             ),
         ),
         details={"nft-default-drop": "5 configured base chains loaded as declared"},
+    ),
+    # -- nft-default-drop: the gate for downloads ----
+    *(
+        Scenario(
+            f"gate-open-while-the-service-is-{state}",
+            _gate_while(state, *OPEN_GATE),
+            {"nft-default-drop": f"the gate {DOWNLOAD_GATE} stands open (53, 443) although {DOWNLOAD_UNIT} is {state}"},
+        )
+        for state in ("inactive", "failed", "unknown")
+    ),
+    Scenario(
+        "gate-open-by-one-port-that-has-no-time-limit",
+        _gate_while("inactive", 443),
+        {"nft-default-drop": "stands open (443)"},
+    ),
+    *(
+        Scenario(
+            f"gate-open-while-the-service-is-{state}",
+            _gate_while(state, *OPEN_GATE),
+            details={"nft-default-drop": "the gate for downloads is open for the one that is running"},
+        )
+        for state in ("active", "activating", "deactivating")
+    ),
+    Scenario(
+        "gate-open-for-a-download-that-begins-in-this-moment",
+        _gate_while("inactive", *OPEN_GATE, then="activating"),
+        details={"nft-default-drop": "open for the one that is running"},
+    ),
+    Scenario(
+        "gate-open-for-a-download-that-ends-in-this-moment",
+        _gate_while("deactivating", *OPEN_GATE, then="inactive"),
+        details={"nft-default-drop": "open for the one that is running"},
+    ),
+    *(
+        Scenario(
+            f"gate-shut-while-the-service-is-{state}",
+            _gate_while(state),
+            details={"nft-default-drop": "the gate for downloads is shut"},
+        )
+        for state in ("inactive", "active")
+    ),
+    Scenario(
+        "gate-in-the-configuration-but-not-loaded",
+        lambda s: s.write(
+            s.root / "etc" / "nftables.conf",
+            "table inet pai_filter { set download_gate { type inet_service; flags timeout; } }\n"
+            + (s.root / "etc" / "nftables.conf").read_text(encoding="utf-8"),
+        ),
+        {"nft-default-drop": f"the set {DOWNLOAD_GATE} is configured but not loaded"},
+    ),
+    Scenario(
+        "another-set-with-something-in-it-is-not-the-gate",
+        lambda s: (
+            s.set_nft(*HEALTHY_CHAINS, sets=(download_gate(), {**download_gate(443), "name": "allow_v4"})),
+            s.write(s.state / f"unit.{DOWNLOAD_UNIT}", "inactive"),
+        ),
+        details={"nft-default-drop": "the gate for downloads is shut"},
     ),
     # -- modules-blocked ----
     Scenario("module-loaded", _module_loaded, {"modules-blocked": "hostshare is loaded"}),
@@ -875,7 +993,11 @@ SCENARIOS: list[Scenario] = [
     Scenario(
         "backend-systemctl-show-fails",
         lambda s: s.write(s.state / "show.rc", "1"),
-        {**_unit_is_not_up(f"{BACKEND_UNIT} is unknown"), **_kiosk_is_not_up(f"{KIOSK_UNIT} is unknown")},
+        {
+            **_unit_is_not_up(f"{BACKEND_UNIT} is unknown"),
+            **_kiosk_is_not_up(f"{KIOSK_UNIT} is unknown"),
+            **_llm_is_not_up(f"{LLM_UNIT} is unknown"),
+        },
     ),
     Scenario(
         "backend-ready-timeout-is-not-a-number",
@@ -1049,7 +1171,10 @@ SCENARIOS: list[Scenario] = [
             "nft-default-drop": "python3: not available",
             "no-external-listeners": "python3: not available",
             **{check: "python3: not available" for check in BACKEND_PROBE_CHECKS},
-            **{check: "the probe crashed: python3: not available" for check in KIOSK_PROBE_CHECKS},
+            **{
+                check: "the probe crashed (exit status 127): python3: not available"
+                for check in (*KIOSK_PROBE_CHECKS, "llm-answers", "llm-no-network")
+            },
         },
     ),
     Scenario("backend-on-ipv6-loopback", host="::1", verify=_verify_ipv6_backend),
@@ -1063,12 +1188,12 @@ SCENARIOS: list[Scenario] = [
     ),
     Scenario(
         "backend-account-does-not-exist",
-        lambda s: s.set_users({KIOSK_USER: KIOSK_UID}),
+        lambda s: s.set_users({KIOSK_USER: KIOSK_UID, LLM_USER: LLM_UID}),
         {"backend-unprivileged": f"the account {SERVICE_USER} that {BACKEND_UNIT} runs as does not exist"},
     ),
     Scenario(
         "backend-account-is-uid-0",
-        lambda s: s.set_users({SERVICE_USER: 0, KIOSK_USER: KIOSK_UID}),
+        lambda s: s.set_users({**s.users, SERVICE_USER: 0}),
         {"backend-unprivileged": "is uid 0"},
     ),
     Scenario(
@@ -1169,6 +1294,71 @@ SCENARIOS: list[Scenario] = [
         lambda s: (s.write(s.state / "analyze.out", "Failed to connect to bus"), s.write(s.state / "analyze.rc", "1")),
         {"backend-sandbox-exposure": "systemd-analyze security failed: Failed to connect to bus"},
     ),
+    # -- llm-answers, llm-no-network, llm-unprivileged: the engine for AI models ----
+    Scenario("llm-unit-failed", _llm_unit(ActiveState="failed"), _llm_is_not_up(f"{LLM_UNIT} is failed")),
+    Scenario(
+        "llm-unit-not-installed",
+        _llm_unit(LoadState="not-found", ActiveState="inactive"),
+        _llm_is_not_up(f"{LLM_UNIT} is not installed"),
+    ),
+    Scenario(
+        "llm-unit-reaches-active-while-the-script-waits",
+        lambda s: s.unit_activates_after(2, unit=LLM_UNIT),
+        env={"PAI_SELFCHECK_LLM_TIMEOUT": "20"},
+    ),
+    Scenario("llm-timeout-with-a-leading-zero-is-decimal", env={"PAI_SELFCHECK_LLM_TIMEOUT": "08"}),
+    Scenario(
+        "llm-timeout-is-not-a-number",
+        env={"PAI_SELFCHECK_LLM_TIMEOUT": "soon"},
+        failing=_llm_is_not_up("PAI_SELFCHECK_LLM_TIMEOUT is not a whole number of seconds"),
+    ),
+    Scenario("llm-ready-while-the-script-waits", _engine_not_ready_for(2), env={"PAI_SELFCHECK_LLM_TIMEOUT": "20"}),
+    Scenario(
+        "llm-still-loading-when-the-wait-ends",
+        _engine_not_ready_for(1000),
+        {"llm-answers": "GET /health returned 503: {'error': {'message': 'Loading model'}}"},
+    ),
+    Scenario("llm-is-silent", lambda s: s.engine.stop(), {"llm-answers": f"{LLM_SOCKET}: ConnectionRefusedError"}),
+    Scenario("llm-hangs-up", _engine("/health", None), {"llm-answers": "no usable answer on"}),
+    Scenario("llm-answers-something-else", _engine("/health", 200, b"hello"), {"llm-answers": "JSONDecodeError"}),
+    Scenario("llm-gives-no-list", _engine("/models", 200, b"{}"), {"llm-answers": "no list of models: KeyError"}),
+    Scenario("llm-has-models", _engine("/models", 200, b'{"data":[{},{}]}'), details={"llm-answers": "models: 2"}),
+    Scenario(
+        "llm-shares-the-network-of-the-machine",
+        lambda s: s.set_llm_network("lo", namespace=MACHINE_NETWORK),
+        {"llm-no-network": f"pid {LLM_PID} is in the network of the whole system"},
+    ),
+    Scenario(
+        "llm-has-a-way-out",
+        lambda s: s.set_llm_network("lo", "eth0", "wlan0"),
+        {"llm-no-network": "has more than lo in it: eth0, wlan0"},
+    ),
+    Scenario(
+        "llm-process-is-gone",
+        lambda s: s.remove_process(LLM_PID),
+        {
+            "llm-no-network": f"cannot look at the network of pid {LLM_PID}",
+            "llm-unprivileged": f"the main process of {LLM_UNIT}, pid {LLM_PID}, is gone",
+        },
+    ),
+    Scenario(
+        # It has crashed while it was looked at. That it is back does not make the run a good one.
+        "llm-restarted-while-the-script-waited-is-a-failure",
+        lambda s: s.unit_reports_differently_at_first(1, unit=LLM_UNIT, MainPID="999"),
+        {"llm-no-network": "cannot look at the network of pid 999", "llm-unprivileged": "pid 999, is gone (cannot"},
+        details={"llm-unprivileged": f"systemd now reports MainPID={LLM_PID}"},
+    ),
+    Scenario(
+        "llm-probe-that-is-killed-leaves-its-exit-status",
+        _engine_probe_is_killed,
+        dict.fromkeys(("llm-answers", "llm-no-network"), "(the probe crashed (exit status 137): "),
+    ),
+    Scenario("llm-unit-names-no-user", _llm_unit(User=""), {"llm-unprivileged": f"{LLM_UNIT} sets no User="}),
+    Scenario(
+        "llm-runs-as-root-with-every-right",
+        lambda s: s.write_status(LLM_PID, (0, 0, 0, 0), capabilities="000001ffffffffff", no_new_privs="0"),
+        {"llm-unprivileged": f"are 0/0/0/0, not {LLM_UID} ({LLM_USER}); effective capabilities are 000001ffffffffff"},
+    ),
     # -- kiosk-active and kiosk-ready: the unit as systemd reports it ----
     Scenario(
         "kiosk-unit-inactive",
@@ -1183,12 +1373,12 @@ SCENARIOS: list[Scenario] = [
     ),
     Scenario(
         "kiosk-unit-still-activating-when-the-wait-ends",
-        lambda s: s.unit_activates_after(1000, kiosk=True),
+        lambda s: s.unit_activates_after(1000, unit=KIOSK_UNIT),
         _kiosk_is_not_up(f"{KIOSK_UNIT} is activating"),
     ),
     Scenario(
         "kiosk-unit-reaches-active-while-the-script-waits",
-        lambda s: s.unit_activates_after(2, kiosk=True),
+        lambda s: s.unit_activates_after(2, unit=KIOSK_UNIT),
         env={"PAI_SELFCHECK_KIOSK_TIMEOUT": "20"},
     ),
     Scenario("kiosk-timeout-with-a-leading-zero-is-decimal", env={"PAI_SELFCHECK_KIOSK_TIMEOUT": "08"}),
@@ -1239,14 +1429,14 @@ SCENARIOS: list[Scenario] = [
     Scenario(
         "kiosk-main-process-is-gone-and-systemd-reports-another",
         # what systemd said while the script waited (a process that is gone), and what it says afterwards
-        lambda s: s.unit_reports_differently_at_first(2, kiosk=True, MainPID="999"),
+        lambda s: s.unit_reports_differently_at_first(2, unit=KIOSK_UNIT, MainPID="999"),
         {"kiosk-active": "pid 999, is gone (cannot read"},
         verify=_verify_the_pid_that_went_away_is_named,
     ),
     Scenario(
         "kiosk-restarted-while-the-script-waited-is-judged-by-its-new-main-process",
         # the first answer names a process that is gone, the next one the restarted kiosk's: the probe asks again
-        lambda s: s.unit_reports_differently_at_first(1, kiosk=True, MainPID="999"),
+        lambda s: s.unit_reports_differently_at_first(1, unit=KIOSK_UNIT, MainPID="999"),
         details={"kiosk-active": f"pid {KIOSK_PID} of {KIOSK_UNIT} runs as {KIOSK_USER}"},
     ),
     # -- what a failing kiosk check adds: the unit's state and journal ----
@@ -1280,12 +1470,12 @@ SCENARIOS: list[Scenario] = [
     ),
     Scenario(
         "kiosk-account-does-not-exist",
-        lambda s: s.set_users({SERVICE_USER: SERVICE_UID}),
+        lambda s: s.set_users({SERVICE_USER: SERVICE_UID, LLM_USER: LLM_UID}),
         {"kiosk-active": f"the account {KIOSK_USER} that {KIOSK_UNIT} runs as does not exist"},
     ),
     Scenario(
         "kiosk-account-is-uid-0",
-        lambda s: s.set_users({SERVICE_USER: SERVICE_UID, KIOSK_USER: 0}),
+        lambda s: s.set_users({**s.users, KIOSK_USER: 0}),
         {"kiosk-active": "is uid 0"},
     ),
     Scenario(
@@ -1512,7 +1702,7 @@ SCENARIOS: list[Scenario] = [
     Scenario(
         "secret-process-that-ends-while-the-scan-runs-is-skipped",
         _vanishing_process,
-        details={"no-secret-in-process-state": "environment of 7 processes"},
+        details={"no-secret-in-process-state": "environment of 8 processes"},
     ),
     Scenario(
         "secret-more-candidates-than-the-check-tests-is-a-failure-and-asks-the-backend-nothing-more",
@@ -1670,7 +1860,7 @@ SCENARIOS: list[Scenario] = [
     ),
     # -- installed-system mode: the two checks that only an installed system reports ----
     Scenario(
-        "installed-healthy-system-passes-all-eighteen",
+        "installed-healthy-system-passes-every-check",
         installed=True,
         verify=lambda run: _verify_installed_healthy(run),
     ),
@@ -1692,7 +1882,7 @@ SCENARIOS: list[Scenario] = [
         installed=True,
     ),
     Scenario(
-        "a-live-session-that-looks-installed-in-everything-else-still-runs-only-the-sixteen",
+        "a-live-session-that-looks-installed-in-everything-else-runs-only-the-checks-of-a-live-one",
         lambda s: (
             s.boot_as_installed_system(),
             s.write(s.root / "proc" / "cmdline", f"{LIVE_CMDLINE_WORD} root=/dev/mapper/cryptroot-sim\n"),
@@ -1887,6 +2077,8 @@ def _execute(base: Path, scenario: Scenario) -> Run:
     try:
         sim = Sim(base, host=scenario.host)
     except OSError as error:
+        if error.errno not in (errno.EADDRNOTAVAIL, errno.EAFNOSUPPORT):
+            raise  # anything but an address this machine does not have is a failure and not a reason to skip
         raise Unavailable(f"cannot listen on {scenario.host}: {error}") from error
     try:
         if scenario.installed:

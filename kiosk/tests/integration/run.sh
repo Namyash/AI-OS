@@ -23,7 +23,7 @@ if [ -n "${PAI_IT_DIST:-}" ]; then
     DIST="$PAI_IT_DIST"
 else
     BUILDER=pai-kiosk-it-builder
-    docker build -q -t "$BUILDER" "$ROOT/os/build" >/dev/null
+    docker build -q -t "$BUILDER" --target tools "$ROOT/os/build" >/dev/null
     docker run --rm --name pai-kiosk-it-frontend \
         -v "$ROOT/os:/src/os:ro" -v "$ROOT/frontend:/src/frontend:ro" -v "$WORK_FOR_DOCKER:/out" \
         "$BUILDER" bash /src/os/build/build-frontend.sh /src/frontend /out/dist

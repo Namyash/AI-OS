@@ -236,7 +236,8 @@ def test_the_passphrase_is_typed_at_the_prompt_and_the_boot_that_follows_is_read
         interactive=True,
     )
     assert (typer.prompts_seen, typer.typed) == (1, 1)
-    assert "PAI-SELFCHECK|RESULT|PASS|18/18" in outcome.output
+    n = len(required_checks(installed=True))
+    assert f"PAI-SELFCHECK|RESULT|PASS|{n}/{n}" in outcome.output
     assert outcome.ended_by_itself and outcome.returncode == 0 and not outcome.timed_out
     assert scrubber.hits == 0  # this guest does not echo
     assert secret.reveal() not in outcome.output

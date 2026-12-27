@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import logging
 import threading
-from collections.abc import Callable, Iterator
+from collections.abc import Iterator
 from typing import Any
 
 import pytest
@@ -13,12 +13,11 @@ from fastapi.testclient import TestClient
 
 from backend.api.app import create_app
 from backend.core.config import Settings
-from backend.core.install_helper import HelperAbsent, HelperRefusal, HelperUnreachable
+from backend.core.helper import HelperAbsent, HelperRefusal, HelperUnreachable
 from backend.core.logging import redact_text
-from backend.tests.api.support import PORT, client_for
+from backend.tests.api.support import ORIGIN, FakeHelper, client_for
 
 HANG_TIMEOUT = 30.0  # seconds to wait for what must come: only a test that hangs takes this long
-ORIGIN = f"http://127.0.0.1:{PORT}"
 PASSPHRASE = "correct horse battery staple 42"  # noqa: S105 - a test value
 RECOVERY_KEY = "ABCD-EFGH-JKLM-NPQR-STUV-WXYZ-2345-6789"
 BODY = {
@@ -48,12 +47,10 @@ DISK = {
 }
 
 
-class FakeHelper:
-    """A helper that answers from a table, records every call, and can be told to fail like the real one."""
-
-    def __init__(self) -> None:
-        self.calls: list[tuple[str, dict[str, object]]] = []
-        self.answers: dict[str, Any] = {
+@pytest.fixture
+def helper() -> FakeHelper:
+    return FakeHelper(
+        {
             "state": STATE,
             "disks": {"disks": [DISK]},
             "start": {**STATE, "phase": "running"},
@@ -61,21 +58,7 @@ class FakeHelper:
             "acknowledge": {**STATE, "phase": "succeeded", "recovery_key": "acknowledged"},
             "reboot": {},
         }
-        self.during: Callable[[str, dict[str, object]], None] | None = None
-
-    def call(self, op: str, **fields: object) -> dict[str, Any]:
-        self.calls.append((op, fields))
-        if self.during is not None:
-            self.during(op, fields)
-        answer = self.answers[op]
-        if isinstance(answer, Exception):
-            raise answer
-        return answer  # type: ignore[no-any-return]
-
-
-@pytest.fixture
-def helper() -> FakeHelper:
-    return FakeHelper()
+    )
 
 
 @pytest.fixture

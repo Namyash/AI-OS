@@ -7,11 +7,13 @@ weaken the firewall, re-enable host integration, or add remote-access packages.
 from __future__ import annotations
 
 import ast
+import ipaddress
 import os
 import re
 import subprocess
 import sys
 from pathlib import Path
+from xml.etree import ElementTree
 
 import pytest
 
@@ -193,7 +195,8 @@ def test_every_third_party_module_the_backend_imports_has_a_debian_package_in_th
     # Debian names a library's package python3-<module> (python3-fastapi, python3-starlette, ...). A module this
     # does not hold for needs its own entry here, with the reason, rather than a silent gap: the service would
     # install fine and then fail on its first import.
-    imported = _third_party_imports(BACKEND_DIR)
+    ours = {path.parent.name for path in REPO.glob("*/__init__.py")}  # the image assembly brings these along
+    imported = _third_party_imports(BACKEND_DIR) - ours
     assert imported, f"no third-party import found under {BACKEND_DIR}: the scan would pass without looking"
     packages = _packages()
     missing = sorted(f"python3-{name}" for name in imported if f"python3-{name}" not in packages)
@@ -321,6 +324,9 @@ def test_shell_scripts_parse(script: Path) -> None:
 
 
 KIOSK_ACCOUNT = "pai-ui"
+DOWNLOAD_ACCOUNT, RESOLVER_ACCOUNT = "pai-download", "systemd-resolve"
+GATE = "download_gate"
+RESOLVER_ADDRESS = "127.0.0.53"  # where systemd-resolved listens (its manual, "SYNTHETIC RECORDS" and DNSStubListener=)
 
 
 def test_the_kiosk_account_may_only_reach_loopback_before_any_rule_can_let_it_out() -> None:
@@ -331,11 +337,84 @@ def test_the_kiosk_account_may_only_reach_loopback_before_any_rule_can_let_it_ou
     assert rules.index(drop) < first_accept, "an accept rule comes before the kiosk's drop and could let it out"
 
 
-def test_the_account_the_firewall_names_is_one_the_image_creates_before_the_firewall_loads() -> None:
+def test_the_accounts_the_firewall_names_are_ones_the_image_creates_before_the_firewall_loads() -> None:
     """nft resolves a user name when it loads the ruleset: a missing account would stop the whole ruleset loading, and a
     machine with no firewall is far worse than one with a rule too few."""
     sysusers = _read(OS_DIR / "systemd" / "rootfs" / "usr" / "lib" / "sysusers.d" / "pai.conf")
     created = {
         parts[1] for line in sysusers.splitlines() if (parts := _strip_comment(line).split()) and parts[0] == "u"
     }
-    assert KIOSK_ACCOUNT in created
+    if "systemd-resolved" in _packages():  # Debian's package creates this account when it is installed
+        created.add(RESOLVER_ACCOUNT)
+    named = set(re.findall(r'skuid (?:!= )?"([^"]+)"', _read(NFT_CONF)))
+    assert named == {KIOSK_ACCOUNT, DOWNLOAD_ACCOUNT, RESOLVER_ACCOUNT} and named <= created
+
+
+# ---------------------------------------------------------------------------------------------- the gate for downloads
+def _rules(chain: str) -> list[str]:
+    """The rules of one chain, hooked or not, without comments."""
+    body = re.search(rf"\bchain {chain} \{{\n(.*?)\n    \}}", _read(NFT_CONF), re.DOTALL)
+    assert body is not None, f"there is no chain {chain}"
+    return [rule for line in body[1].splitlines() if (rule := _strip_comment(line)) and "hook" not in rule]
+
+
+def test_the_gate_is_shut_in_the_firewall_that_is_loaded_at_boot_and_shuts_itself() -> None:
+    declared = re.search(rf"\bset {GATE} \{{(.*?)\}}", _read(NFT_CONF), re.DOTALL)
+    assert declared is not None
+    lines = [clean for line in declared[1].splitlines() if (clean := _strip_comment(line))]
+    assert lines == ["type inet_service", "flags timeout"], "no elements, and the kernel can take them out by itself"
+
+
+def test_only_two_accounts_get_through_the_gate_and_each_only_to_what_it_needs() -> None:
+    """The whole chain is written down here: whoever changes a word of it has to change it twice, and think about it."""
+    ask = f"meta l4proto {{ tcp, udp }} th dport 53 th dport @{GATE} accept"
+    inside, private, outside = _rules("download")[2:5]
+    assert _rules("download") == [
+        f'meta skuid "{RESOLVER_ACCOUNT}" {ask}',
+        f'meta skuid "{DOWNLOAD_ACCOUNT}" oifname "lo" ip daddr {RESOLVER_ADDRESS} {ask}',
+        inside,
+        private,
+        outside,
+        f'meta skuid "{DOWNLOAD_ACCOUNT}" tcp dport 443 tcp dport @{GATE} accept',
+        "drop",
+    ]
+    assert inside == f'meta skuid "{DOWNLOAD_ACCOUNT}" oifname "lo" drop'
+    assert outside == "ip6 daddr != 2000::/3 drop", "of IPv6 only this part is the internet"
+    refused = re.fullmatch(r"ip daddr \{ (.*) \} drop", private)
+    assert refused is not None
+    networks = [ipaddress.ip_network(part) for part in refused[1].split(", ")]
+    for address in ("10.1.2.3", "172.16.0.1", "172.31.255.255", "192.168.1.1", "169.254.7.7", "127.0.0.1", "0.0.0.0",  # noqa: S104
+                    "100.64.0.1", "198.18.0.1", "224.0.0.1", "255.255.255.255"):  # fmt: skip
+        assert any(ipaddress.ip_address(address) in network for network in networks), address
+    for address in ("18.164.174.23", "8.8.8.8", "172.32.0.1", "192.169.0.1", "223.255.255.255", "11.0.0.1"):
+        assert not any(ipaddress.ip_address(address) in network for network in networks), address
+
+
+def test_the_two_accounts_come_to_the_gate_before_any_rule_can_let_them_past_it() -> None:
+    """Also before the one for connections from before: what was let out must not go on when the gate is shut. And
+    after the one for the kiosk, which stays the first."""
+    _, rules = _chains(_read(NFT_CONF))["output"]
+    first_accept = next(index for index, rule in enumerate(rules) if rule.endswith("accept"))
+    assert rules[:first_accept] == [
+        "ct state invalid drop",
+        f'meta skuid "{KIOSK_ACCOUNT}" oifname != "lo" drop',
+        f'meta skuid "{DOWNLOAD_ACCOUNT}" goto download',
+        f'meta skuid "{RESOLVER_ACCOUNT}" oifname != "lo" goto download',
+        # Always, and not only while the gate is open: the resolver would send a name from before as soon as it opens.
+        'oifname "lo" meta l4proto { tcp, udp } th dport 53 drop',
+    ]
+
+
+def test_nothing_else_in_the_firewall_goes_by_the_gate() -> None:
+    text = "\n".join(_strip_comment(line) for line in _read(NFT_CONF).splitlines())
+    everywhere = [line.strip() for line in text.splitlines() if f"@{GATE}" in line]
+    assert len(everywhere) == 3 and everywhere == [rule for rule in _rules("download") if f"@{GATE}" in rule]
+
+
+def test_only_root_may_ask_the_resolver_over_the_message_bus() -> None:
+    """While the gate is open it sends out the names it is asked for, and a name can carry a message."""
+    (file,) = OS_DIR.glob("*/rootfs/etc/dbus-1/system.d/*.conf")
+    policies = [(dict(policy.attrib), [(rule.tag, dict(rule.attrib)) for rule in policy]) for policy in
+                ElementTree.parse(file).getroot()]  # noqa: S314 - our own file  # fmt: skip
+    resolver = {"send_destination": "org.freedesktop.resolve1"}
+    assert policies == [({"context": "default"}, [("deny", resolver)]), ({"user": "root"}, [("allow", resolver)])]

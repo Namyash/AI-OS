@@ -18,6 +18,6 @@ its safety rules are [INSTALLER_DESIGN](../docs/architecture/INSTALLER_DESIGN.md
 | `steps/` | One function per step: `preflight`, `disk`, `luks`, `filesystems`, `copy`, `configure`, `boot`, `finish`. |
 | `engine.py` | The steps in order, one event per step, rollback on any failure. |
 | `events.py`, `log.py`, `secret.py` | JSON-lines progress events (a `plan` event naming the steps first), redacting log, a wrapper that cannot be printed. |
-| `helper/` | The wizard's privileged half, `python3 -m installer.helper`: a socket-activated root service that validates requests from the backend, runs this engine as a child with the passphrase on stdin and reports its progress. See [INSTALLER.md](../docs/development/INSTALLER.md#the-install-helper-wizard-back-end). |
+| `helper/` | The wizard's privileged half, `python3 -m installer.helper`: a socket-activated root service that validates requests from the backend, runs this engine as a child with the passphrase on stdin and reports its progress. How it is asked and answers is shared with the other helper ([`helper_service`](../helper_service/README.md)). See [INSTALLER.md](../docs/development/INSTALLER.md#the-install-helper-wizard-back-end). |
 | `cli.py`, `__main__.py` | The command line and its exit statuses (0 success, 1 failure, 77 not root, 78 invalid plan). |
 | `tests/` | Unit tests on a fake machine (`fakes.py`); `tests/integration/` runs the real disk tools in a privileged container. |

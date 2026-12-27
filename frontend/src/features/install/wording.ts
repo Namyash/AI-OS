@@ -92,17 +92,6 @@ export function diskTitle(model: string): string {
   return model === '' ? 'Disk' : model;
 }
 
-const GIB = 1024 ** 3;
-const MIB = 1024 ** 2;
-
-/** A size the way a disk is sold and the installer reports it: binary units, one decimal. */
-export function formatSize(bytes: number): string {
-  if (bytes >= GIB) {
-    return `${(bytes / GIB).toFixed(1)} GiB`;
-  }
-  return `${Math.max(1, Math.round(bytes / MIB))} MiB`;
-}
-
 /** Reasons that say the disk itself is the problem (as opposed to the details typed): the way out is to choose again. */
 const NOT_ABOUT_THE_DISK: readonly string[] = ['invalid-input', 'unavailable'];
 

@@ -527,13 +527,70 @@ def test_a_picture_of_the_unlock_prompt_is_not_kept_because_the_typed_secret_may
 
 
 def test_the_assistant_page_is_kept_with_a_prefix_that_tells_it_from_the_wizards_pages() -> None:
-    script = Scripted("The assistant is not available yet", "Backend connected Version")
+    script = Scripted("Choose a model to begin", "Backend connected Version")
     run_stages(wizard.installed_stages(PASSPHRASE)[1:], script.driver(), prefix="installed-")
     assert script.saved == ["installed-01-assistant"]
 
 
+def test_with_a_disc_in_the_drive_the_person_brings_in_a_model_and_talks_to_it() -> None:
+    page = "There is not enough room on the disk. This is not a model file (GGUF)."
+    script = Scripted(
+        "Choose a model to begin",
+        "Backend connected Version",
+        "Backend connected Version",
+        page,
+        page,
+        "Bad model was not brought in. The file is damaged: its checksum is not the one on the disc.",
+        "Toy model is here. Its checksum matches the one on the disc.",
+        "Toy model In use. To delete it, stop using it first.",
+        "Talk to Toy model",
+        "what is a toy Thinking",
+        "what is a toy Hello, I am the toy model.",
+        "what is a toy Hello, I am the toy model.",
+    )
+    run_stages(wizard.installed_stages(PASSPHRASE, with_models=True)[1:], script.driver(), prefix="installed-")
+    question = [key if key != " " else "spc" for key in wizard.FIRST_QUESTION]
+    assert script.pressed == [
+        *("tab", "ret"),
+        *("tab", "ret"),
+        *("tab", "tab", "ret"),
+        *("tab", "ret"),
+        *("tab", "tab", "tab", "tab", "ret"),
+        *(*question, "ret"),
+    ]
+    assert script.saved == [
+        "installed-01-assistant",
+        "installed-02-models",
+        "installed-03-damaged",
+        "installed-04-brought-in",
+        "installed-05-in-use",
+        "installed-06-talk",
+        "installed-07-answer",
+    ]
+
+
+def test_after_a_restart_the_person_asks_again_and_finds_the_first_conversation() -> None:
+    script = Scripted(
+        "Talk to Toy model",
+        "good morning Hello, I am the toy model.",
+        "Hello, I am the toy model. Message the assistant",
+        "Earlier conversations good morning what is a toy",
+    )
+    stages = wizard.stages_after_a_restart(PASSPHRASE)
+    assert stages[0].keep_screenshot is False and stages[0].heading == "unlock disk cryptroot"
+    run_stages(stages[1:], script.driver(), prefix="again-")
+    assert script.pressed[-4:] == ["ret", "tab", "tab", "ret"]
+    assert script.saved == ["again-01-talk", "again-02-earlier"]
+
+
+def test_a_letter_that_is_offered_as_a_model_is_a_failure() -> None:
+    script = Scripted("There is not enough room on the disk")
+    with pytest.raises(StageError, match="letter"):
+        run_stages(wizard.models_stages()[:1], script.driver())
+
+
 def test_an_installed_system_that_shows_the_install_wizard_is_a_failure() -> None:
-    script = Scripted("The assistant is not available yet Choose the disk to install on Backend connected")
+    script = Scripted("Choose a model to begin Choose the disk to install on Backend connected")
     with pytest.raises(StageError, match="install wizard"):
         run_stages(wizard.installed_stages(PASSPHRASE)[1:], script.driver())
 
@@ -547,13 +604,16 @@ def test_the_installed_boot_has_a_monitor_and_still_boots_from_the_first_disk() 
     assert argv[argv.index("-monitor") + 1] == "unix:/work/m,server,nowait"
     assert argv[argv.index("-boot") + 1] == "order=c" and "target.img" in " ".join(argv)
     plain = container_install.disk_boot_command(memory_mib=1024, cpus=1, firmware=None)
-    assert plain[plain.index("-monitor") + 1] == "none"
+    assert plain[plain.index("-monitor") + 1] == "none" and "cdrom" not in " ".join(plain)
+    with_disc = container_install.disk_boot_command(memory_mib=1024, cpus=1, firmware=None, disc=Path("/harness/m.iso"))
+    assert "file=/harness/m.iso,media=cdrom,readonly=on,format=raw" in with_disc
 
 
 def test_no_stages_heading_is_also_found_on_another_stages_page() -> None:
     """A heading that is part of another page's text would be found there first: the stage would start (and its
     picture be taken) on the wrong page, which for the recovery key page means a picture of the key."""
-    stages = wizard_stages("owner", PASSPHRASE) + wizard.installed_stages(PASSPHRASE)
+    stages = wizard_stages("owner", PASSPHRASE) + wizard.installed_stages(PASSPHRASE, with_models=True)
+    stages += wizard.stages_after_a_restart(PASSPHRASE)[2:]
     for one in stages:
         for other in stages:
             if one is not other:

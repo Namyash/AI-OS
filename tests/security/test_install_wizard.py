@@ -141,11 +141,9 @@ def test_the_hook_enables_the_socket_and_never_the_service() -> None:
 
 
 # ------------------------------------------------------------------------------------------------ both halves together
-def _loopback_helper(job: Any):
-    from backend.core.install_helper import _interpret
-    from installer.helper.protocol import Dispatcher
-
-    dispatcher = Dispatcher(job)
+def loopback(dispatcher: Any) -> Any:
+    """The backend's client for a helper, without the connection between them."""
+    from backend.core.helper import _interpret
 
     class Loopback:
         def call(self, op: str, **fields: object) -> dict[str, Any]:
@@ -161,22 +159,15 @@ def wizard(tmp_path: Path):
     from backend.api.app import create_app
     from backend.core.config import load_settings
     from backend.tests.api.support import PORT, client_for
+    from backend.tests.settings_support import settings_environment
+    from installer.helper.protocol import dispatcher_for
     from installer.tests.fakes import FakeSystem
     from installer.tests.helper_support import FakeLauncher, make_job
 
     system, looked = FakeSystem.live_machine(), threading.Event()
     job, _, _ = make_job(system, FakeLauncher(system, gate=looked))
-    settings = load_settings(
-        {
-            "PAI_PORT": str(PORT),
-            "PAI_DATA_DIR": str(tmp_path / "state"),
-            "PAI_TOKEN_FILE": str(tmp_path / "run" / "token"),
-            "PAI_ENDPOINT_FILE": str(tmp_path / "run" / "endpoint"),
-            "PAI_STATIC_DIR": str(tmp_path / "ui"),
-            "PAI_INSTALL_SOCKET": str(tmp_path / "run" / "install.sock"),
-        }
-    )
-    with client_for(create_app(settings, install_helper=_loopback_helper(job))) as client:
+    settings = load_settings(settings_environment(tmp_path, PAI_PORT=str(PORT)))
+    with client_for(create_app(settings, install_helper=loopback(dispatcher_for(job)))) as client:
         token = settings.token_file.read_text(encoding="ascii")
         yield client, {"Authorization": f"Bearer {token}", "Origin": f"http://127.0.0.1:{PORT}"}, looked, system
 

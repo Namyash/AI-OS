@@ -13,6 +13,8 @@ Documentation=file:///opt/pai/kiosk/launcher.py
 Wants=pai-backend.service systemd-logind.service dbus.socket
 After=systemd-user-sessions.service systemd-logind.service dbus.socket pai-backend.service
 PartOf=pai-backend.service
+# What InaccessiblePaths= below hides has to be there when this service starts: a folder that is made later would be visible.
+After=systemd-resolved.service systemd-tmpfiles-setup.service
 # The kiosk owns tty1. getty@tty1 is masked at build time (os/kiosk/hooks); this makes the conflict explicit.
 Conflicts=getty@tty1.service
 After=getty@tty1.service
@@ -77,7 +79,11 @@ CapabilityBoundingSet=
 AmbientCapabilities=
 ProtectSystem=strict
 ProtectHome=no
-InaccessiblePaths=/home /root
+# /run/systemd/resolve: here lies the private connection of the resolver, which looks up names for anybody who asks. While a model is
+# being fetched it can reach the internet, and a name can carry a message: that would be a way out for a browser that is taken over. The
+# browser only ever goes to a loopback address written in numbers, so it needs no names. (The other two ways to the resolver are closed
+# by /etc/nftables.conf and by /etc/dbus-1/system.d/pai-resolver.conf.)
+InaccessiblePaths=/home /root -/run/systemd/resolve
 PrivateTmp=yes
 PrivateDevices=no
 ProtectKernelTunables=yes

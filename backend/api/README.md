@@ -11,6 +11,8 @@ HTTP transport only: routers, auth, request/response schemas. No business logic.
 | `static.py` | The UI: Starlette `StaticFiles` over `PAI_STATIC_DIR` behind the same guard, with the security headers; answers only what no route claims. |
 | `errors.py` | Maps every failure to the one `{"error": {"code", "message"}}` body; logs validation failures by error type only. |
 | `health.py` | `GET /health`. |
-| `install.py` | The install wizard's routes (`/v1/install/...`): thin relays to the install helper over its socket (`core/install_helper.py`), answers checked for shape, passphrase and recovery key masked in logs, nothing cached. |
+| `helper_calls.py` | Asks a helper (a small service that may do what the backend may not) over its socket (`core/helper.py`), checks the shape of the answer, and turns every way this can fail into an error of the API. |
+| `install.py` | The install wizard's routes (`/v1/install/...`): thin relays to the install helper, passphrase and recovery key masked in logs, nothing cached. |
+| `models.py` | The routes for the local models (`/v1/models/...`): the list from `llm/library.py`; discs, bringing one in and deleting are relayed to the model store. |
 
 Contract and endpoints: [API_DOCUMENTATION](../../docs/development/API_DOCUMENTATION.md). Run it with `python -m backend` (`backend/__main__.py` binds the port first, then starts the application).

@@ -13,4 +13,9 @@ globalThis.ResizeObserver = class {
   disconnect() {}
 };
 
+// Nor does it scroll. (The tests that run in Node have no page at all.)
+if ('Element' in globalThis) {
+  Element.prototype.scrollIntoView = () => {};
+}
+
 afterEach(cleanup);

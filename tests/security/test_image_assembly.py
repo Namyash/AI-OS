@@ -18,6 +18,7 @@ import json
 import os
 import re
 import shlex
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -30,8 +31,6 @@ from tests.bash_support import find_working_bash
 REPO = Path(__file__).resolve().parents[2]
 OS_DIR = REPO / "os"
 BACKEND_DIR = REPO / "backend"
-KIOSK_DIR = REPO / "kiosk"
-INSTALLER_DIR = REPO / "installer"
 BUILD_DIR = OS_DIR / "build"
 SCRIPT = BUILD_DIR / "assemble-config.sh"
 FRONTEND_SCRIPT = BUILD_DIR / "build-frontend.sh"
@@ -39,6 +38,7 @@ BACKEND_UNIT = OS_DIR / "systemd" / "rootfs" / "etc" / "systemd" / "system" / "p
 KIOSK_UNIT = OS_DIR / "kiosk" / "rootfs" / "etc" / "systemd" / "system" / "pai-kiosk.service"
 INSTALL_UNIT = OS_DIR / "installer" / "rootfs" / "etc" / "systemd" / "system" / "pai-install-auto.service"
 INSTALL_SCRIPT = OS_DIR / "installer" / "rootfs" / "usr" / "lib" / "pai" / "install-auto.sh"
+ENGINE_UNIT = OS_DIR / "llm" / "rootfs" / "etc" / "systemd" / "system" / "pai-llm.service"
 BACKEND_SETTINGS = BACKEND_DIR / "core" / "config.py"
 
 # Every `bash` on PATH is tried, not just the first: on Windows the first can be the WSL launcher with no distribution.
@@ -47,13 +47,27 @@ needs_bash = pytest.mark.skipif(BASH is None, reason="no working bash on this ma
 needs_posix_modes = pytest.mark.skipif(os.name != "posix", reason="POSIX file modes and ownership")
 
 
-def assemble(
-    os_dir: Path, backend_dir: Path, kiosk_dir: Path, installer_dir: Path, frontend_dir: Path, config_dir: Path
-) -> subprocess.CompletedProcess[str]:
+def assemble(*paths: Path) -> subprocess.CompletedProcess[str]:
+    """Run the script. Its arguments: os, the Python packages, frontend build, engine, config."""
     assert BASH is not None
-    inputs = [os_dir, backend_dir, kiosk_dir, installer_dir, frontend_dir, config_dir]
-    command = [BASH, SCRIPT.as_posix(), *(p.as_posix() for p in inputs)]
+    command = [BASH, SCRIPT.as_posix(), *(p.as_posix() for p in paths)]
     return subprocess.run(command, capture_output=True, text=True, check=False, timeout=300)  # noqa: S603
+
+
+def image_dir(variable: str) -> str:
+    """Where the script puts a tree on the image, relative to the image's root (one of its *_IMAGE_DIR variables)."""
+    found = re.search(rf"^{variable}=(\S+)$", SCRIPT.read_text(encoding="utf-8"), re.MULTILINE)
+    assert found is not None, f"{variable} is not in the script"
+    return found[1]
+
+
+def _code_packages() -> list[str]:
+    found = re.search(r"^CODE_PACKAGES=\(([\w ]+)\)$", SCRIPT.read_text(encoding="utf-8"), re.MULTILINE)
+    assert found is not None
+    return found[1].split()
+
+
+CODE_PACKAGES = _code_packages()
 
 
 def write(path: Path, text: str, mode: int | None = None) -> Path:
@@ -77,6 +91,14 @@ def a_frontend_build(directory: Path) -> Path:
     return directory
 
 
+def an_engine(directory: Path) -> Path:
+    """What the engine's stage of the builder leaves in /engine: the program, its libraries and the licences."""
+    write(directory / "llama-server", "\x7fELF: a program, not a script\n")
+    write(directory / "libllama.so.0", "\x7fELF: a library\n")
+    write(directory / "licenses" / "LICENSE-llama.cpp", "MIT\n")
+    return directory
+
+
 # What the documented requirement keeps out of the image (kept apart from the script's own lists on purpose).
 def is_left_out(relative: Path) -> bool:
     return (
@@ -91,8 +113,9 @@ def is_left_out(relative: Path) -> bool:
 def real_config(tmp_path_factory: pytest.TempPathFactory) -> Path:
     base = tmp_path_factory.mktemp("assembled")
     config = base / "config"
-    # The repository holds no frontend build (the builder container makes it), so a stand-in build is the input.
-    done = assemble(OS_DIR, BACKEND_DIR, KIOSK_DIR, INSTALLER_DIR, a_frontend_build(base / "dist"), config)
+    # The repository holds no frontend build and no engine (the builder container makes both): stand-ins are the input.
+    built = a_frontend_build(base / "dist"), an_engine(base / "llama")
+    done = assemble(OS_DIR, REPO, *built, config)
     assert done.returncode == 0, done.stderr
     return config
 
@@ -118,42 +141,28 @@ def test_every_overlay_file_hook_and_package_list_lands_where_live_build_reads_i
     assert checked >= 8, "too few files were compared for this test to mean anything"
 
 
-# One row per tree of Python code the image runs from /opt/pai: its source, the variable of assemble-config.sh that
-# says where it lands, the unit that runs it and the module that unit starts.
-PYTHON_TREES = [
-    pytest.param(BACKEND_DIR, "BACKEND_IMAGE_DIR", BACKEND_UNIT, "backend", id="backend"),
-    pytest.param(KIOSK_DIR, "KIOSK_IMAGE_DIR", KIOSK_UNIT, "kiosk", id="kiosk"),
-]
-# The same rows plus the installer, whose unit starts a script that runs `python3 -m installer` from /opt/pai.
-COPIED_TREES = [
-    *PYTHON_TREES,
-    pytest.param(INSTALLER_DIR, "INSTALLER_IMAGE_DIR", INSTALL_UNIT, "installer", id="installer"),
-]
+# The packages a unit starts by their name.
+STARTED_PACKAGES = [pytest.param("backend", BACKEND_UNIT, id="backend"), pytest.param("kiosk", KIOSK_UNIT, id="kiosk")]
 
 
 @needs_bash
-@pytest.mark.parametrize(("source", "variable", "unit", "module"), PYTHON_TREES)
-def test_the_code_lands_where_its_unit_runs_it_from(
-    real_config: Path, source: Path, variable: str, unit: Path, module: str
-) -> None:
+@pytest.mark.parametrize(("package", "unit"), STARTED_PACKAGES)
+def test_the_code_lands_where_its_unit_runs_it_from(real_config: Path, package: str, unit: Path) -> None:
     unit_text = unit.read_text(encoding="utf-8")
     working_directory = re.search(r"^WorkingDirectory=(\S+)$", unit_text, re.MULTILINE)
     assert working_directory is not None
-    install_dir = re.search(rf"^{variable}=(\S+)$", SCRIPT.read_text(encoding="utf-8"), re.MULTILINE)
-    assert install_dir is not None
-    # `python3 -m <module>` run from WorkingDirectory finds the package in <WorkingDirectory>/<module>.
-    assert re.search(rf"^ExecStart=.*/python3 .*-m {module}$", unit_text, re.MULTILINE)
-    assert install_dir[1] == f"{working_directory[1].strip('/')}/{module}"
-    assert (real_config / "includes.chroot" / install_dir[1] / "__main__.py").is_file()
-    assert source.name == module
+    # `python3 -m <package>` run from WorkingDirectory finds the package in <WorkingDirectory>/<package>.
+    assert re.search(rf"^ExecStart=.*/python3 .*-m {package}$", unit_text, re.MULTILINE)
+    assert image_dir("CODE_IMAGE_DIR") == working_directory[1].strip("/")
+    assert (real_config / "includes.chroot" / image_dir("CODE_IMAGE_DIR") / package / "__main__.py").is_file()
 
 
 @needs_bash
-@pytest.mark.parametrize(("source", "variable", "unit", "module"), COPIED_TREES)
+@pytest.mark.parametrize("package", CODE_PACKAGES)
 def test_the_installed_code_is_the_source_without_tests_documentation_and_bytecode(
-    real_config: Path, source: Path, variable: str, unit: Path, module: str
+    real_config: Path, package: str
 ) -> None:
-    installed = real_config / "includes.chroot" / "opt" / "pai" / module
+    installed, source = real_config / "includes.chroot" / "opt" / "pai" / package, REPO / package
     wanted = {p.relative_to(source).as_posix() for p in source.rglob("*") if p.is_file()}
     wanted = {name for name in wanted if not is_left_out(Path(name))}
     assert any(name.endswith(".py") for name in wanted)
@@ -163,18 +172,53 @@ def test_the_installed_code_is_the_source_without_tests_documentation_and_byteco
 
 
 @needs_bash
+def test_every_module_can_be_imported_on_the_image_so_no_package_it_needs_was_forgotten(real_config: Path) -> None:
+    program = (
+        "import importlib, pkgutil, sys\n"
+        "for package in sys.argv[1:]:\n"
+        "    root = importlib.import_module(package)\n"
+        "    for module in pkgutil.walk_packages(root.__path__, package + '.'):\n"
+        "        if not module.name.endswith('.__main__'):\n"
+        "            print(importlib.import_module(module.name).__file__)\n"
+    )
+    app_root = real_config / "includes.chroot" / "opt" / "pai"
+    done = subprocess.run(  # noqa: S603 - fixed argv, no shell
+        [sys.executable, "-B", "-s", "-c", program, *CODE_PACKAGES],
+        cwd=app_root,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=120,
+    )
+    assert done.returncode == 0, done.stderr
+    imported = [Path(line) for line in done.stdout.splitlines()]
+    assert len(imported) > 40
+    assert all(path.resolve().is_relative_to(app_root.resolve()) for path in imported), "imported the source tree"
+
+
+@needs_bash
 def test_the_installer_lands_where_the_script_the_unit_runs_starts_it_from(real_config: Path) -> None:
     unit_text = INSTALL_UNIT.read_text(encoding="utf-8")
     working_directory = re.search(r"^WorkingDirectory=(\S+)$", unit_text, re.MULTILINE)
     assert working_directory is not None
-    install_dir = re.search(r"^INSTALLER_IMAGE_DIR=(\S+)$", SCRIPT.read_text(encoding="utf-8"), re.MULTILINE)
-    assert install_dir is not None
-    assert install_dir[1] == f"{working_directory[1].strip('/')}/installer"
+    install_dir = f"{image_dir('CODE_IMAGE_DIR')}/installer"
+    assert install_dir == f"{working_directory[1].strip('/')}/installer"
     script_text = INSTALL_SCRIPT.read_text(encoding="utf-8")
     assert re.search(r"^ENGINE_DIR=\$\{PAI_INSTALL_ENGINE_DIR:-/opt/pai\}", script_text, re.MULTILINE)
     assert "python3 -s -B -m installer --plan" in script_text
-    assert (real_config / "includes.chroot" / install_dir[1] / "__main__.py").is_file()
+    assert (real_config / "includes.chroot" / install_dir / "__main__.py").is_file()
     assert (real_config / "includes.chroot" / "usr" / "lib" / "pai" / "install-auto.sh").is_file()
+
+
+@needs_bash
+def test_the_engine_lands_where_its_unit_starts_it_with_everything_it_was_built_with(
+    real_config: Path, tmp_path: Path
+) -> None:
+    program = re.search(r"^ExecStart=(\S+)", ENGINE_UNIT.read_text(encoding="utf-8"), re.MULTILINE)
+    assert program is not None
+    assert program[1] == f"/{image_dir('LLAMA_IMAGE_DIR')}/llama-server"
+    installed = real_config / "includes.chroot" / image_dir("LLAMA_IMAGE_DIR")
+    assert files_under(installed) == files_under(an_engine(tmp_path / "expected"))
 
 
 @needs_bash
@@ -240,6 +284,21 @@ def test_the_installed_kiosk_starts_from_the_installed_location_the_way_the_unit
     assert Path(imported_from).resolve().is_relative_to(app_root.resolve()), "imported the source tree, not the image"
 
 
+@needs_bash
+def test_the_backend_can_ask_whether_a_model_fits_from_the_installed_location(real_config: Path) -> None:
+    # Both are packages in /opt/pai, where the backend starts. The command says how it is used, so all of it is there.
+    done = subprocess.run(
+        [sys.executable, "-B", "-s", "-m", "model_runtime.manager"],
+        cwd=real_config / "includes.chroot" / "opt" / "pai",
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=60,
+    )
+    assert done.returncode == 2
+    assert "Says whether a model fits into this computer." in done.stderr
+
+
 def _backend_default(name: str) -> str:
     """``NAME = Path("...")`` of the backend's settings module, read without importing the backend."""
     for node in ast.parse(BACKEND_SETTINGS.read_text(encoding="utf-8")).body:
@@ -253,11 +312,10 @@ def _backend_default(name: str) -> str:
 
 @needs_bash
 def test_the_frontend_lands_where_the_backend_serves_it_from(real_config: Path) -> None:
-    install_dir = re.search(r"^FRONTEND_IMAGE_DIR=(\S+)$", SCRIPT.read_text(encoding="utf-8"), re.MULTILINE)
-    assert install_dir is not None
+    install_dir = image_dir("FRONTEND_IMAGE_DIR")
     # The backend's default PAI_STATIC_DIR is where the UI is installed: one place says it, the other must agree.
-    assert f"/{install_dir[1]}" == _backend_default("DEFAULT_STATIC_DIR")
-    assert (real_config / "includes.chroot" / install_dir[1] / "index.html").is_file()
+    assert f"/{install_dir}" == _backend_default("DEFAULT_STATIC_DIR")
+    assert (real_config / "includes.chroot" / install_dir / "index.html").is_file()
 
 
 @needs_bash
@@ -274,7 +332,8 @@ def test_the_installed_frontend_is_exactly_the_build_output_and_nothing_else(
 
 @needs_bash
 @needs_posix_modes
-def test_nothing_in_the_image_tree_is_writable_by_group_or_others_and_only_scripts_execute(real_config: Path) -> None:
+def test_nothing_in_the_image_tree_is_writable_by_group_or_others_and_only_programs_execute(real_config: Path) -> None:
+    engine = real_config / "includes.chroot" / image_dir("LLAMA_IMAGE_DIR") / "llama-server"
     for path in sorted(real_config.rglob("*")):
         if path.is_symlink():
             continue
@@ -287,51 +346,37 @@ def test_nothing_in_the_image_tree_is_writable_by_group_or_others_and_only_scrip
         elif path.is_relative_to(real_config / "includes.chroot" / "opt"):
             assert mode == 0o644, f"{shown}; python modules are imported, never executed"
         else:
-            is_script = path.read_bytes().startswith(b"#!")
-            assert mode == (0o755 if is_script else 0o644), shown
+            is_program = path == engine or path.read_bytes().startswith(b"#!")
+            assert mode == (0o755 if is_program else 0o644), shown
 
 
 # --------------------------------------------------------------------- scratch trees: rules for what is not here yet
 class Tree:
-    """A scratch os/ directory, backend/ and kiosk/ package directories and a frontend build output."""
+    """A scratch os/ directory, a directory with the Python packages, a frontend build output and an engine."""
 
     def __init__(self, base: Path) -> None:
         self.os = base / "os"
-        self.backend = base / "backend"
-        self.kiosk = base / "kiosk"
-        self.installer = base / "installer"
-        self.frontend = base / "dist"
-        self.config = base / "config"
         self.os.mkdir()
-        self.backend.mkdir()
-        self.kiosk.mkdir()
-        self.installer.mkdir()
-        write(self.backend / "__init__.py", "")
-        write(self.kiosk / "__init__.py", "")
-        write(self.installer / "__init__.py", "")
-        a_frontend_build(self.frontend)
-
-    def run(self, **replaced: Path) -> subprocess.CompletedProcess[str]:
-        """Assemble; ``replaced`` swaps one input (os, backend, kiosk, installer, frontend) for another path."""
-        inputs = {
-            "os": self.os,
-            "backend": self.backend,
-            "kiosk": self.kiosk,
-            "installer": self.installer,
-            "frontend": self.frontend,
-            **replaced,
+        self.code = base / "code"
+        self.packages = [self.code / name for name in CODE_PACKAGES]
+        for package in self.packages:
+            write(package / "__init__.py", "")
+        self.backend, self.kiosk, *_ = self.packages
+        self.frontend = a_frontend_build(base / "dist")
+        self.llama = an_engine(base / "llama")
+        # Every tree that is installed as it is, by the name the script calls it.
+        self.installed = {
+            **{package.name: package for package in self.packages},
+            "frontend build output": self.frontend,
+            "model engine": self.llama,
         }
-        return assemble(
-            inputs["os"], inputs["backend"], inputs["kiosk"], inputs["installer"], inputs["frontend"], self.config
-        )
+        self.config = base / "config"
 
-    def installed_tree(self, name: str) -> Path:
-        return {
-            "backend": self.backend,
-            "kiosk": self.kiosk,
-            "installer": self.installer,
-            "frontend": self.frontend,
-        }[name]
+    def run(self) -> subprocess.CompletedProcess[str]:
+        return assemble(self.os, self.code, self.frontend, self.llama, self.config)
+
+
+INSTALLED_AS_THEY_ARE = [*CODE_PACKAGES, "frontend build output", "model engine"]
 
 
 @pytest.fixture
@@ -359,17 +404,17 @@ def test_a_new_component_package_and_data_file_ship_without_changing_the_script(
     assert (config / "package-lists" / "thing.list.chroot").read_text() == "thing\n"
     shipped = files_under(config / "includes.chroot" / "opt" / "pai" / "backend")
     assert {"__init__.py", "newpkg/__init__.py", "newpkg/data/schema.json", "newpkg/migrations/0001_x.sql"} <= shipped
-    assert files_under(config / "includes.chroot" / "opt" / "pai" / "kiosk") == {"__init__.py"}
-    assert files_under(config / "includes.chroot" / "opt" / "pai" / "installer") == {"__init__.py"}
+    for unchanged in set(CODE_PACKAGES) - {"backend"}:
+        assert files_under(config / "includes.chroot" / "opt" / "pai" / unchanged) == {"__init__.py"}
     assert files_under(config / "includes.chroot" / "opt" / "pai" / "frontend") == files_under(tree.frontend)
 
 
 @needs_bash
-@pytest.mark.parametrize("name", ["backend", "kiosk", "installer"])
+@pytest.mark.parametrize("name", CODE_PACKAGES)
 def test_tests_bytecode_and_documentation_stay_out_at_any_depth_and_leave_no_empty_directories(
     tree: Tree, name: str
 ) -> None:
-    source = tree.installed_tree(name)
+    source = tree.code / name
     write(source / "README.md", "docs\n")
     write(source / "tests" / "test_top.py", "")
     write(source / "__pycache__" / "mod.cpython-313.pyc", "")
@@ -426,12 +471,19 @@ def test_different_files_in_the_same_directory_of_two_components_are_fine(tree: 
 
 
 @needs_bash
-@pytest.mark.parametrize("name", ["backend", "kiosk", "installer", "frontend"])
-def test_a_component_may_not_ship_into_a_directory_the_image_code_is_installed_to(tree: Tree, name: str) -> None:
-    write(tree.os / "alpha" / "rootfs" / "opt" / "pai" / name / "evil.py", "")
+@pytest.mark.parametrize(
+    "taken",
+    [
+        *(f"{image_dir('CODE_IMAGE_DIR')}/{package}" for package in CODE_PACKAGES),
+        image_dir("FRONTEND_IMAGE_DIR"),
+        image_dir("LLAMA_IMAGE_DIR"),
+    ],
+)
+def test_a_component_may_not_ship_into_a_directory_the_image_code_is_installed_to(tree: Tree, taken: str) -> None:
+    write(tree.os / "alpha" / "rootfs" / taken / "evil.py", "")
     done = tree.run()
     assert done.returncode != 0
-    assert f"already ships /opt/pai/{name}" in done.stderr
+    assert f"already ships /{taken}" in done.stderr
 
 
 @needs_bash
@@ -443,16 +495,14 @@ def test_a_hook_without_a_script_header_fails_the_build_instead_of_being_skipped
 
 
 @needs_bash
-@pytest.mark.parametrize(
-    ("input_name", "label"),
-    [("backend", "backend"), ("kiosk", "kiosk"), ("installer", "installer"), ("frontend", "frontend build output")],
-)
-def test_a_missing_input_directory_fails_with_its_name(tree: Tree, input_name: str, label: str) -> None:
-    absent = tree.config.parent / "absent"
-    done = tree.run(**{input_name: absent})
+@pytest.mark.parametrize("name", INSTALLED_AS_THEY_ARE)
+def test_a_missing_input_directory_fails_with_its_name(tree: Tree, name: str) -> None:
+    absent = tree.installed[name]
+    shutil.rmtree(absent)
+    done = tree.run()
     assert done.returncode != 0
-    assert f"{label} directory not found" in done.stderr
-    assert str(absent).replace("\\", "/") in done.stderr.replace("\\", "/")
+    assert f"{name} directory not found" in done.stderr
+    assert absent.as_posix() in done.stderr.replace("\\", "/")
 
 
 @needs_bash
@@ -464,8 +514,19 @@ def test_a_frontend_build_without_an_index_page_fails_the_build_instead_of_shipp
 
 
 @needs_bash
+def test_an_engine_without_its_program_fails_the_build_instead_of_shipping_a_service_that_cannot_start(
+    tree: Tree,
+) -> None:
+    (tree.llama / "llama-server").unlink()
+    done = tree.run()
+    assert done.returncode != 0
+    assert "the model engine has no llama-server" in done.stderr
+
+
+@needs_bash
 def test_a_missing_os_directory_fails_with_its_name(tree: Tree) -> None:
-    done = tree.run(os=tree.os / "absent")
+    shutil.rmtree(tree.os)
+    done = tree.run()
     assert done.returncode != 0
     assert "os directory not found" in done.stderr
 
@@ -479,10 +540,10 @@ def test_the_wrong_number_of_arguments_is_a_usage_error() -> None:
 
 
 @needs_bash
-@pytest.mark.parametrize("name", ["backend", "kiosk", "installer", "frontend"])
+@pytest.mark.parametrize("name", INSTALLED_AS_THEY_ARE)
 def test_a_symbolic_link_in_an_installed_tree_fails_the_build(tree: Tree, name: str) -> None:
     try:
-        (tree.installed_tree(name) / "link.py").symlink_to("/etc/passwd")
+        (tree.installed[name] / "link.py").symlink_to("/etc/passwd")
     except OSError:
         pytest.skip("this host does not allow creating symbolic links")
     done = tree.run()
@@ -498,10 +559,9 @@ def test_the_image_files_belong_to_the_user_who_builds_not_to_whoever_owns_the_s
     write(tree.os / "alpha" / "rootfs" / "etc" / "thing.conf", "x\n")
     write(tree.os / "alpha" / "hooks" / "0100-x.hook.chroot", "#!/bin/sh\n")
     write(tree.os / "alpha" / "package-lists" / "x.list.chroot", "x\n")
-    write(tree.backend / "pkg" / "mod.py", "")
-    write(tree.kiosk / "pkg" / "mod.py", "")
-    write(tree.installer / "pkg" / "mod.py", "")
-    for root in (tree.os, tree.backend, tree.kiosk, tree.installer, tree.frontend):
+    for package in tree.packages:
+        write(package / "pkg" / "mod.py", "")
+    for root in (tree.os, *tree.installed.values()):
         for path in [root, *root.rglob("*")]:
             os.chown(path, other_owner, other_owner)
     assert tree.run().returncode == 0
@@ -517,15 +577,14 @@ def test_modes_of_the_source_tree_are_replaced_by_the_rule_whatever_they_were(tr
     write(tree.os / "alpha" / "rootfs" / "usr" / "bin" / "tool", "#!/bin/sh\n", 0o600)
     write(tree.os / "alpha" / "hooks" / "0100-x.hook.chroot", "#!/bin/sh\n", 0o600)
     write(tree.os / "alpha" / "package-lists" / "x.list.chroot", "x\n", 0o777)
-    write(tree.backend / "pkg" / "mod.py", "#!/usr/bin/env python3\n", 0o777)
-    write(tree.kiosk / "pkg" / "mod.py", "#!/usr/bin/env python3\n", 0o777)
-    write(tree.installer / "pkg" / "mod.py", "#!/usr/bin/env python3\n", 0o777)
+    for package in tree.packages:
+        write(package / "pkg" / "mod.py", "#!/usr/bin/env python3\n", 0o777)
+        (package / "pkg").chmod(0o777)
     write(tree.frontend / "assets" / "run.js", "#!/usr/bin/env node\n", 0o777)
     (tree.os / "alpha" / "rootfs" / "etc").chmod(0o777)
-    (tree.backend / "pkg").chmod(0o777)
-    (tree.kiosk / "pkg").chmod(0o777)
-    (tree.installer / "pkg").chmod(0o777)
     (tree.frontend / "assets").chmod(0o777)
+    (tree.llama / "llama-server").chmod(0o600)
+    (tree.llama / "libllama.so.0").chmod(0o777)
     assert tree.run().returncode == 0
     includes = tree.config / "includes.chroot"
 
@@ -538,14 +597,13 @@ def test_modes_of_the_source_tree_are_replaced_by_the_rule_whatever_they_were(tr
     assert mode(includes / "usr" / "bin" / "tool") == 0o755
     assert mode(tree.config / "hooks" / "live" / "0100-x.hook.chroot") == 0o755
     assert mode(tree.config / "package-lists" / "x.list.chroot") == 0o644
-    assert mode(includes / "opt" / "pai" / "backend" / "pkg") == 0o755
-    assert mode(includes / "opt" / "pai" / "backend" / "pkg" / "mod.py") == 0o644  # imported, never executed
-    assert mode(includes / "opt" / "pai" / "kiosk" / "pkg") == 0o755
-    assert mode(includes / "opt" / "pai" / "kiosk" / "pkg" / "mod.py") == 0o644
-    assert mode(includes / "opt" / "pai" / "installer" / "pkg") == 0o755
-    assert mode(includes / "opt" / "pai" / "installer" / "pkg" / "mod.py") == 0o644  # imported, never executed
+    for package in tree.packages:
+        assert mode(includes / "opt" / "pai" / package.name / "pkg") == 0o755
+        assert mode(includes / "opt" / "pai" / package.name / "pkg" / "mod.py") == 0o644  # imported, never executed
     assert mode(includes / "opt" / "pai" / "frontend" / "assets") == 0o755
     assert mode(includes / "opt" / "pai" / "frontend" / "assets" / "run.js") == 0o644  # served, never executed
+    assert mode(includes / image_dir("LLAMA_IMAGE_DIR") / "llama-server") == 0o755  # the one program among these trees
+    assert mode(includes / image_dir("LLAMA_IMAGE_DIR") / "libllama.so.0") == 0o644
 
 
 # ------------------------------------------------------------------ the build scripts name each other correctly
@@ -557,33 +615,22 @@ def _mounts(text: str) -> dict[str, tuple[str, bool]]:
     return found
 
 
-@pytest.mark.parametrize(
-    ("variable", "host_directory"),
-    [
-        ("SRC", "os"),
-        ("BACKEND_SRC", "backend"),
-        ("KIOSK_SRC", "kiosk"),
-        ("INSTALLER_SRC", "installer"),
-        ("FRONTEND_SRC", "frontend"),
-    ],
-)
-def test_every_source_is_mounted_read_only_where_the_container_script_reads_it(
-    variable: str, host_directory: str
-) -> None:
-    mounts = _mounts((BUILD_DIR / "build-iso.sh").read_text(encoding="utf-8"))
+def test_every_source_is_mounted_read_only_where_the_container_script_reads_it() -> None:
     inside = (BUILD_DIR / "in-container-build.sh").read_text(encoding="utf-8")
-    source = re.search(rf"^{variable}=(\S+)", inside, re.MULTILINE)
-    assert source is not None
-    assert mounts[source[1]] == (host_directory, True)
-    assert (REPO / host_directory).is_dir()
+    read_from = dict(re.findall(r"^(\w*SRC)=(\S+)", inside, re.MULTILINE))
+    assert set(read_from) == {"SRC", "CODE_SRC", "FRONTEND_SRC"}
+    expected = {read_from["SRC"]: "os", read_from["FRONTEND_SRC"]: "frontend"}
+    expected |= {f"{read_from['CODE_SRC']}/{package}": package for package in CODE_PACKAGES}
+    mounts = _mounts((BUILD_DIR / "build-iso.sh").read_text(encoding="utf-8"))
+    sources = {inside: host for inside, host in mounts.items() if inside.startswith("/src")}
+    assert sources == {place: (host, True) for place, host in expected.items()}, "all it needs, and nothing else"
+    assert all((REPO / host).is_dir() for host in expected.values())
 
 
 def _calls_of(script: str) -> dict[str, int]:
     """Every shell script of the repository that runs ``script``, with the number of arguments it passes."""
     calls = {}
-    for path in sorted(
-        path for top in (OS_DIR, KIOSK_DIR, INSTALLER_DIR, REPO / "scripts") for path in top.rglob("*.sh")
-    ):
+    for path in sorted(path for top in ("os", "kiosk", "installer", "scripts") for path in (REPO / top).rglob("*.sh")):
         for line in path.read_text(encoding="utf-8").replace("\\\n", " ").splitlines():
             words = [] if line.lstrip().startswith("#") or script not in line else shlex.split(line, comments=True)
             for index, word in enumerate(words):
@@ -606,7 +653,8 @@ def test_every_script_that_runs_a_build_script_passes_all_that_it_asks_for(scrip
 
 def test_the_container_script_hands_the_assembly_to_the_assemble_script_and_copies_nothing_itself() -> None:
     inside = (BUILD_DIR / "in-container-build.sh").read_text(encoding="utf-8")
-    assert 'assemble-config.sh" "$SRC" "$BACKEND_SRC" "$KIOSK_SRC" "$INSTALLER_SRC" "$FRONTEND_DIST" config' in inside
+    sources = '"$SRC" "$CODE_SRC" "$FRONTEND_DIST" "$LLAMA"'
+    assert f'assemble-config.sh" {sources} config' in inside
     assert (BUILD_DIR / "assemble-config.sh").is_file()
     # Copying here too would be a second, drifting implementation of the same rules.
     code = "\n".join(line for line in inside.splitlines() if not line.lstrip().startswith("#"))
@@ -626,7 +674,9 @@ def test_the_frontend_is_built_before_it_is_assembled_from_a_read_only_source_in
 
 
 def test_the_builder_image_has_the_node_toolchain_of_debian_and_nothing_pinned_by_hand() -> None:
-    dockerfile = (BUILD_DIR / "Dockerfile").read_text(encoding="utf-8")
+    text = (BUILD_DIR / "Dockerfile").read_text(encoding="utf-8")
+    assert re.search(r"^FROM tools$", text, re.MULTILINE), "the image the build runs in is made of this stage"
+    dockerfile = text[text.index(" AS tools\n") :]
     install = dockerfile[dockerfile.index("apt-get install") : dockerfile.index("rm -rf /var/lib/apt/lists")]
     packages = set(install.replace("\\", " ").split())
     assert {"nodejs", "npm"} <= packages

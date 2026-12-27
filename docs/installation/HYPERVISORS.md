@@ -12,7 +12,7 @@ not enforce that: the host decides. So the machine is created with those channel
 
 | Item | Value |
 |---|---|
-| The ISO | `dist/live-image-amd64.hybrid.iso` (build: `bash os/build/build-iso.sh`; it takes about 15 minutes with Docker) |
+| The ISO | `dist/live-image-amd64.hybrid.iso` (build: `bash os/build/build-iso.sh`; it takes about 15 minutes with Docker, the first time up to half an hour more, because the engine for AI models is compiled) |
 | Memory and processors | 8 GiB and 4 processors (the target of `docs/architecture/RISKS.md`, R3) |
 | Disk | 40 GiB, any format (the installer refuses less than 16 GiB). **Do not** use the hypervisor's disk encryption instead of the guest's: test the guest's. |
 | Firmware | Run once with BIOS and once with UEFI (the installer supports both) |
@@ -49,7 +49,7 @@ installation*), then:
 | *USB* | USB controller off |
 | *Storage* | the ISO in the optical drive |
 | *Serial Ports → Port 1* | Enable, Port Mode *Raw File*, a path for the log (for reading the self-check, below) |
-| *Network → Adapter 1* | NAT (the guest's own firewall allows no traffic beyond DHCP and loopback) or *Not attached* |
+| *Network → Adapter 1* | NAT (the guest's own firewall allows no traffic beyond DHCP and loopback, but for a model you download) or *Not attached* |
 
 The same from a terminal, for VirtualBox 7.x (**the option spellings changed between versions: run `VBoxManage modifyvm` with no arguments to see
 yours**; this list is not tested, which is why the window above is the reference):
@@ -77,7 +77,7 @@ The boot self-check prints on the guest's serial console, and the kiosk owns the
 
 1. At the ISO's boot menu press `e` (UEFI, GRUB) or `Tab` (BIOS, isolinux).
 2. Append `console=ttyS0 pai.selfcheck=1` to the kernel line and boot (`Ctrl-X` or `Enter`).
-3. The guest runs the checks and powers itself off. Read the serial file: it ends in `PAI-SELFCHECK|RESULT|PASS|16/16` (live) or `|18/18`
+3. The guest runs the checks and powers itself off. Read the serial file: it ends in `PAI-SELFCHECK|RESULT|PASS|19/19` (live) or `|21/21`
    (the installed system, edited the same way at its GRUB menu, which shows for only 2 seconds: press a key to stop the countdown). A failing check names itself and says why.
 
 ## The run
@@ -90,7 +90,7 @@ assistant page. Then the lockdown checks below. Record what you saw: a blank cel
 |---|---|---|---|---|
 | Hypervisor and version | the product's About window | recorded | | |
 | The live ISO boots to the wizard | watch the screen | the wizard's disk page, "Backend connected" in the status bar | | |
-| Live self-check | serial file, as above | `PASS 16/16` | | |
+| Live self-check | serial file, as above | `PASS 19/19` | | |
 | `modules-blocked` lists all six | the self-check's line for it | `vboxsf vmhgfs 9p 9pnet 9pnet_virtio virtiofs` | | |
 | Keyboard and mouse work | type in the account field; click a button | text appears; the button acts | | |
 | **Clipboard, host to guest** | copy text on the host; click the account field; `Ctrl-V` | **nothing is pasted** | | |
@@ -99,8 +99,11 @@ assistant page. Then the lockdown checks below. Record what you saw: a blank cel
 | **Shared folders** | the product's settings window | **none, and disabled** | | |
 | The wizard installs | walk it to the end | "Installed", the recovery key shown, restart | | |
 | The installed system unlocks | type the passphrase at the prompt | the assistant page appears, not the installer | | |
-| Installed self-check | serial file, installed GRUB edited as above | `PASS 18/18` | | |
+| Installed self-check | serial file, installed GRUB edited as above | `PASS 21/21` | | |
 | Three wrong passphrases | type wrong ones at the unlock prompt | the system never starts | | |
+| A model comes in | make a disc (`scripts/vm/make_model_disc.py`, [INSTALLATION](INSTALLATION.md#bring-it-in-as-a-file)), insert it while the machine runs, *Models*, *Bring in* | it is listed under "On this computer", with "Its checksum matches the one on the disc" | | |
+| **You can talk to it** | *Use*, go back, type a question | an answer, word by word. Write down how many words come in a minute, and the model | | |
+| A model can be downloaded | with a NAT network card: *Models*, "From the internet" | it arrives and is listed; without a card the page says that there is no connection | | |
 | Suspend and snapshots | the product's settings | disabled (VMware) / not used (VirtualBox) | | |
 
 When the **bold** rows hold on both products, the claim "clipboard, drag and drop and shared folders are disabled" is true of this setup. Say

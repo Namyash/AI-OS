@@ -1,12 +1,53 @@
+/* The page of the conversation: a pane with the messages, and one with the message box below it. */
 .conversation {
   display: flex;
   flex-direction: column;
   gap: var(--shell-gap);
   align-items: center;
-  justify-content: center;
   width: min(100%, var(--sheet-width));
   /* Lets the pane below shrink instead of pushing the composer and the status off the screen. */
   min-height: 0;
+}
+
+/* It takes all the room there is, whatever stands on it: as long as it keeps its size, the glass is drawn once. */
+.conversation > .sheet {
+  flex: 1 1 0;
+}
+
+/*
+ * So nothing outside depends on what the area holds, and the browser is told so. Otherwise it lays out the whole page for
+ * every new word, which took it more than three times as long when 200 messages stood above it.
+ */
+.conversation .sheet__scroll {
+  contain: strict;
+}
+
+/*
+ * Where the keyboard is: at the message box, or at the messages, which it scrolls. The ring has the shape of the pane, but it
+ * is an element of its own and so on a layer of its own (glass.css): on the pane itself it would draw the glass again. It lies
+ * on the bare picture, whose colours it could be lost in, so it has an edge on both sides that it stands out from.
+ */
+.conversation__ring {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+}
+
+.sheet__scroll:focus-visible,
+.composer__input:focus-visible {
+  outline: none;
+}
+
+.glass:has(.sheet__scroll:focus-visible, .composer__input:focus-visible) > .conversation__ring {
+  outline: 3px solid var(--focus);
+  outline-offset: 2px;
+  box-shadow: 0 0 0 6px var(--solid);
+}
+
+.conversation .sheet__scroll:has(.empty-state) {
+  display: grid;
+  align-content: safe center;
 }
 
 .empty-state {
@@ -23,15 +64,91 @@
   font-weight: 700;
   letter-spacing: -0.03em;
   line-height: 1.06;
+  overflow-wrap: anywhere;
   text-wrap: balance;
 }
 
 .empty-state__intro {
   max-width: 32rem;
   margin: 0;
+  overflow-wrap: anywhere;
   text-wrap: pretty;
 }
 
+.empty-state__action {
+  margin-top: var(--space-5);
+}
+
+/* Messages */
+.messages {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-5);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.messages__left-out {
+  color: var(--ink-muted);
+  font-size: var(--text-small);
+  text-align: center;
+  text-wrap: balance;
+}
+
+/* Nothing of a message reaches out of it, so a new word in the last one leaves the others alone. */
+.message {
+  contain: content;
+}
+
+.message--mine {
+  align-self: flex-end;
+  max-width: 85%;
+  padding: 0.625rem 1.125rem;
+}
+
+.message__author {
+  display: flex;
+  gap: var(--space-2);
+  align-items: center;
+  margin: 0 0 var(--space-1);
+  color: var(--ink-muted);
+  font-size: var(--text-small);
+  font-weight: 650;
+  overflow-wrap: anywhere;
+}
+
+/* A line of a message, with its spaces. An empty one is as high as the others. */
+.message__text > p {
+  min-height: 1lh;
+  margin: 0;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+/* Long lines of code go on in the next line, so there is nothing to scroll sideways, which a keyboard could not do. */
+.message__code {
+  margin: var(--space-3) 0;
+  padding: var(--space-3) var(--space-4);
+  border-radius: var(--radius-field);
+  box-shadow: inset 0 0 0 1px var(--well-edge);
+  font-family: ui-monospace, "DejaVu Sans Mono", "Liberation Mono", monospace;
+  font-size: var(--text-small);
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.message__code > code {
+  font: inherit;
+}
+
+.message__end {
+  margin: var(--space-2) 0 0;
+  color: var(--ink-muted);
+  font-size: var(--text-small);
+}
+
+/* The message box */
 .composer {
   --glass-radius: 1.75rem;
   --rim: 0.5rem;
@@ -44,18 +161,27 @@
 .composer__field {
   display: flex;
   gap: var(--space-3);
-  align-items: center;
+  align-items: flex-end;
 }
 
+/* As high as what stands in it, up to a limit; then it scrolls. */
 .composer__input {
   flex: 1;
   min-width: 0;
-  padding: 0;
+  max-height: calc(8lh + 1.25rem);
+  padding: 0.625rem 0;
   border: 0;
   background: transparent;
-  color: var(--ink-muted);
+  color: var(--ink);
   font: inherit;
+  field-sizing: content;
   resize: none;
+  scrollbar-color: var(--control-edge) transparent;
+  scrollbar-width: thin;
+}
+
+.composer__input:disabled {
+  color: var(--ink-muted);
 }
 
 .composer__input::placeholder {
@@ -63,15 +189,108 @@
   opacity: 1;
 }
 
-.composer__send {
-  min-width: 0;
+.composer__line {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2) var(--space-4);
+  align-items: center;
+  margin-top: var(--space-2);
 }
 
-.composer__reason {
+.composer__remark {
   display: flex;
+  flex: 1 1 14rem;
   gap: var(--space-2);
   align-items: center;
   margin: 0;
   color: var(--ink-muted);
   font-size: var(--text-small);
+}
+
+/* Why something went wrong is a whole sentence, and gets a line of its own. */
+.composer__remark[role="alert"] {
+  flex-basis: 100%;
+}
+
+.composer__ways {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  margin-left: auto;
+}
+
+/* Short screens: the messages need the room more than a long one that is being written, and the words more than the picture. */
+@media (max-height: 44rem) {
+  .composer__input {
+    max-height: calc(4lh + 1.25rem);
+  }
+
+  .empty-state .orb {
+    width: 12vh;
+    height: 12vh;
+  }
+
+  .empty-state__heading {
+    margin-top: var(--space-3);
+  }
+
+  .empty-state__action {
+    margin-top: var(--space-4);
+  }
+}
+
+@media (max-height: 34rem) {
+  .empty-state .orb {
+    display: none;
+  }
+}
+
+/* The earlier conversations */
+.earlier:focus {
+  outline: none; /* only so that the focus is somewhere when a conversation is gone; nothing can be done with it */
+}
+
+.earlier > .note {
+  margin: 0;
+}
+
+.earlier__list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.earlier__conversation {
+  display: grid;
+  grid-template-columns: 1fr auto auto;
+  gap: var(--space-2) var(--space-3);
+  align-items: center;
+  padding: var(--space-3) var(--space-5);
+}
+
+.earlier__conversation + .earlier__conversation {
+  box-shadow: inset 0 1px 0 var(--well-edge);
+}
+
+.earlier__about {
+  min-width: 0;
+}
+
+.earlier__about > p {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.earlier__title {
+  font-weight: 650;
+}
+
+.earlier__moment {
+  color: var(--ink-muted);
+  font-size: var(--text-small);
+}
+
+.earlier__problem {
+  grid-column: 1 / -1;
+  margin: 0;
 }

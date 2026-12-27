@@ -1,9 +1,15 @@
 import { ApiError, type ApiErrorDetails } from './api-error';
+import { readEvents } from './event-stream';
 import { isRecord } from './guards';
 
 const DEFAULT_TIMEOUT_MS = 5_000;
 /** Upper bound for backend-provided text copied into an error message. */
 const MAX_BACKEND_TEXT_LENGTH = 200;
+/** The same for the sentence that says why something was refused. A person reads it, so it is the backend's own limit. */
+const MAX_DETAIL_LENGTH = 300;
+
+const JSON_TYPE = 'application/json';
+const EVENTS_TYPE = 'text/event-stream';
 
 export type FetchLike = (input: string, init: RequestInit) => Promise<Response>;
 
@@ -16,8 +22,18 @@ export interface ApiClientOptions {
 export interface RequestOptions {
   /** Cancels the request; the call then rejects with an `aborted` ApiError. */
   signal?: AbortSignal;
-  /** How long to wait for the reply, for a route that may take longer than the client's own limit. */
+  /**
+   * How long to wait for the reply, for a route that may take longer than the client's own limit. For a stream of events:
+   * how long it may be silent.
+   */
   timeoutMs?: number;
+}
+
+interface Request {
+  method: 'GET' | 'POST' | 'DELETE';
+  path: string;
+  /** Sent as JSON when there is one. */
+  body?: unknown;
 }
 
 interface BackendFailure {
@@ -43,7 +59,7 @@ function readBackendFailure(body: unknown): BackendFailure | null {
     code,
     message,
     reason: typeof reason === 'string' ? reason : null,
-    detail: typeof detail === 'string' ? truncate(detail) : null,
+    detail: typeof detail === 'string' ? truncate(detail, MAX_DETAIL_LENGTH) : null,
   };
 }
 
@@ -63,8 +79,8 @@ function resolveSameOrigin(path: string): string {
   return url.href;
 }
 
-function requestHeaders(hasBody: boolean): Record<string, string> {
-  return hasBody ? { Accept: 'application/json', 'Content-Type': 'application/json' } : { Accept: 'application/json' };
+function requestHeaders(accept: string, hasBody: boolean): Record<string, string> {
+  return hasBody ? { Accept: accept, 'Content-Type': JSON_TYPE } : { Accept: accept };
 }
 
 function isSyntaxError(error: unknown): boolean {
@@ -83,8 +99,8 @@ async function readJson(response: Response): Promise<unknown> {
   }
 }
 
-function truncate(text: string): string {
-  return text.length > MAX_BACKEND_TEXT_LENGTH ? `${text.slice(0, MAX_BACKEND_TEXT_LENGTH)}...` : text;
+function truncate(text: string, maxLength = MAX_BACKEND_TEXT_LENGTH): string {
+  return text.length > maxLength ? `${text.slice(0, maxLength)}...` : text;
 }
 
 async function failureFromResponse(response: Response): Promise<ApiError> {
@@ -114,7 +130,8 @@ async function failureFromResponse(response: Response): Promise<ApiError> {
 }
 
 /**
- * The only way the UI talks to the backend. Same-origin requests: GET to read, POST (a JSON body or none) to act.
+ * The only way the UI talks to the backend. Same-origin requests: GET to read, POST (a JSON body or none) to act, DELETE to
+ * take away. The reply is JSON, or for `postForEvents` a stream of events that are JSON.
  *
  * The page holds no credential. The kiosk launcher installs an HttpOnly session cookie that the browser attaches to
  * same-origin requests by itself, so this code neither sees nor sends a secret. A request without a valid session is
@@ -138,7 +155,7 @@ export class ApiClient {
    * A `signal` that is already aborted rejects as `aborted` without calling the transport.
    */
   get<T>(path: string, guard: (value: unknown) => value is T, options: RequestOptions = {}): Promise<T> {
-    return this.#send('GET', path, undefined, guard, options);
+    return this.#send({ method: 'GET', path }, guard, options);
   }
 
   /**
@@ -152,36 +169,86 @@ export class ApiClient {
     guard: (value: unknown) => value is T,
     options: RequestOptions = {},
   ): Promise<T> {
-    return this.#send('POST', path, body, guard, options);
+    return this.#send({ method: 'POST', path, body }, guard, options);
   }
 
-  async #send<T>(
-    method: 'GET' | 'POST',
+  /** DELETEs `path` and returns the JSON reply once `guard` accepts it. Everything else is as for `post`. */
+  delete<T>(path: string, guard: (value: unknown) => value is T, options: RequestOptions = {}): Promise<T> {
+    return this.#send({ method: 'DELETE', path }, guard, options);
+  }
+
+  /**
+   * POSTs to `path` like `post`, and hands every event of the stream that comes back to `onEvent` as soon as it is here:
+   * its name, and its data as read from JSON, which the caller checks. Resolves when the backend ends the stream, or when
+   * `onEvent` returns `false` because it has heard enough.
+   *
+   * How long all of it takes is not limited, only how long the stream may be silent (`timeoutMs`); a comment line is a
+   * sign of life too. Failures are reported exactly as for `get`, also in the middle of the stream, and what `onEvent`
+   * throws ends it. Whatever ends it, the connection is closed, which tells the backend that nobody listens any more.
+   */
+  postForEvents(
     path: string,
     body: unknown,
-    guard: (value: unknown) => value is T,
+    onEvent: (name: string, data: unknown) => boolean,
+    options: RequestOptions = {},
+  ): Promise<void> {
+    return this.#exchange({ method: 'POST', path, body }, EVENTS_TYPE, options, async (response, signOfLife) => {
+      if (response.body === null || !response.headers.get('Content-Type')?.startsWith(EVENTS_TYPE)) {
+        throw new ApiError('invalid-response', 'The backend reply was not a stream of events.', {
+          status: response.status,
+        });
+      }
+      await readEvents(response.body, onEvent, signOfLife);
+    });
+  }
+
+  #send<T>(request: Request, guard: (value: unknown) => value is T, options: RequestOptions): Promise<T> {
+    return this.#exchange(request, JSON_TYPE, options, async (response) => {
+      const reply = await readJson(response);
+      if (!guard(reply)) {
+        throw new ApiError('invalid-response', 'The backend reply did not have the expected shape.', {
+          status: response.status,
+        });
+      }
+      return reply;
+    });
+  }
+
+  /**
+   * One request: sends it, lets `read` read the reply when it is a good one, and says in one way what went wrong. The reply
+   * has `timeoutMs` to be complete, and as long again after every call of `signOfLife`.
+   */
+  async #exchange<T>(
+    { method, path, body }: Request,
+    accept: string,
     { signal, timeoutMs = this.#timeoutMs }: RequestOptions,
+    read: (response: Response, signOfLife: () => void) => Promise<T>,
   ): Promise<T> {
     const url = resolveSameOrigin(path);
     if (signal?.aborted) {
       throw new ApiError('aborted', 'The request was cancelled.');
     }
 
-    const request = new AbortController();
+    const connection = new AbortController();
     let timedOut = false;
-    const timer = setTimeout(() => {
-      timedOut = true;
-      request.abort();
-    }, timeoutMs);
-    const abortWithCaller = () => request.abort();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const wait = () => {
+      clearTimeout(timer);
+      timer = setTimeout(() => {
+        timedOut = true;
+        connection.abort();
+      }, timeoutMs);
+    };
+    wait();
+    const abortWithCaller = () => connection.abort();
     signal?.addEventListener('abort', abortWithCaller, { once: true });
 
     try {
       const response = await this.#fetch(url, {
         method,
-        headers: requestHeaders(body !== undefined),
+        headers: requestHeaders(accept, body !== undefined),
         ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-        signal: request.signal,
+        signal: connection.signal,
         // The session cookie is the only credential and it travels with same-origin requests only (this is the
         // fetch default, written out because the whole sign-in rests on it). No cached copies, no referrer, and no
         // redirects that could carry the request somewhere else.
@@ -193,13 +260,7 @@ export class ApiClient {
       if (!response.ok) {
         throw await failureFromResponse(response);
       }
-      const reply = await readJson(response);
-      if (!guard(reply)) {
-        throw new ApiError('invalid-response', 'The backend reply did not have the expected shape.', {
-          status: response.status,
-        });
-      }
-      return reply;
+      return await read(response, wait);
     } catch (error) {
       if (error instanceof ApiError) {
         throw error;
@@ -207,13 +268,14 @@ export class ApiClient {
       if (timedOut) {
         throw new ApiError('timeout', 'The backend did not reply in time.');
       }
-      if (request.signal.aborted) {
+      if (connection.signal.aborted) {
         throw new ApiError('aborted', 'The request was cancelled.');
       }
       throw new ApiError('network', 'The backend could not be reached.');
     } finally {
       clearTimeout(timer);
       signal?.removeEventListener('abort', abortWithCaller);
+      connection.abort(); // of what was not read to its end; after a complete reply it does nothing
     }
   }
 }

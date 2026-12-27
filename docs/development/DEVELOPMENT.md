@@ -37,7 +37,7 @@ bash scripts/test/run-offline.sh --coverage   # also lists the lines and branche
 
 This is the run to trust. It uses Debian with the versions the image ships, an unprivileged user and a **container without a
 network**, so a test that needs the internet, root or something on your machine fails here. It runs the backend, the kiosk, the
-installer, the security policies, the boot harness, the self-check script, the interface's pictures and the frontend (type check,
+installer, everything about the AI models, the security policies, the boot harness, the self-check script, the interface's pictures and the frontend (type check,
 lint, tests, build). It needs Docker; only the first run downloads anything. `tests/security/test_offline_runner.py` fails when a test file is not part of it.
 
 **How a test waits.** A limit on something that must happen is there to end a test that hangs, not to measure: `HANG_TIMEOUT` (30 s)
@@ -52,7 +52,10 @@ change to what they cover:
 |---|---|---|
 | `bash installer/tests/integration/run.sh` | The installer's disk steps with the real `cryptsetup`, `sfdisk`, `mkfs` and `rsync` on a loop device | 1 min |
 | `bash kiosk/tests/integration/run.sh` | The real launcher, cage and Chromium against the real backend | 3 min |
-| `python -m pytest -m e2e tests/end_to_end -s` | The ISO: its own start menu, the boot, an unattended installation, the wizard (next section) | 1 to 2 h |
+| `bash model_runtime/tests/integration/run.sh` | The real engine for AI models, the real model store and the real download in their real services, under systemd: a conversation with a toy model through the code of the backend, damaged models, crashes, too little memory; a model that comes in from a disc and answers; one that comes from a made-up internet through the real firewall, whose gate is shut after every end; and a stranger's program in the place of each that tries to get out. A part of it alone: with its name, for example `download_in_container` | 6 min (the first time up to half an hour more, to compile the engine) |
+| `bash model_runtime/tests/integration/real_model.sh <repository> <file> <folder>` | **A real model**, only when you name one: it is downloaded from huggingface.co with our own service through the real firewall, brought in, loaded, measured (memory, speed, long conversations, stopping) and asked 14 questions five times each. All answers are printed, and judged by `model_runtime/tests/questions.py`. For comparing models | the download, and 10 min |
+| `bash model_runtime/tests/integration/fit.sh` | What we say about the memory of a model is true: nearly every kind of model the engine knows in three sizes, and two known models loaded with exactly the memory we say they need. With `all` nine known models, in 20 minutes and up to 7 GB of memory | 2 min |
+| `python -m pytest -m e2e tests/end_to_end -s` | The ISO: its own start menu, the boot, the engine for AI models and the gate for downloads, an unattended installation, the wizard, a model from a disc and a conversation with it (next section) | 1 to 2 h |
 
 Details for the UI: [FRONTEND.md](FRONTEND.md). The backend's contract: [API_DOCUMENTATION.md](API_DOCUMENTATION.md).
 
@@ -81,7 +84,7 @@ Each source directory has a `README.md` stating its responsibility.
 Each component `os/<name>/` may hold `package-lists/`, `rootfs/` (copied onto the image root) and `hooks/`
 (`*.hook.chroot`, run inside the image at build time). `os/build/assemble-config.sh` discovers components, refuses two
 components shipping the same file, normalises modes (directories 0755, files 0644, `#!` scripts 0755) and installs
-`backend/` at `/opt/pai/backend` without tests or caches. `tests/security/test_image_assembly.py` runs that same script
+the code of the services (the list `CODE_PACKAGES` in it) under `/opt/pai` without tests or caches. `tests/security/test_image_assembly.py` runs that same script
 against a scratch directory.
 
 Policy about the image is enforced as tests, not convention. They are tables you change deliberately, with a reason:

@@ -27,9 +27,14 @@ Non-goals (initial release): a custom kernel, protection from a malicious hyperv
                                                                                ▼
  pai-backend (FastAPI, user pai) ── Unix socket ──► pai-llm  (llama-server, user pai-llm, NO network)
         │  │  └─ Unix socket ─────► pai-privd (root helper, allow-listed verbs, approval-token gated)
-        │  └──── Unix socket ─────► pai-secretd (credential store, user pai-secret)
+        │  ├──── Unix socket ─────► pai-secretd (credential store, user pai-secret)
+        │  ├──── Unix socket ─────► pai-models  (model store, user pai-models: brings models in, from a disc or after a download)
+        │  └──── Unix socket ─────► pai-download ──HTTPS──► huggingface.co  (fetches models, user pai-download: only while a person
+        │                                                    has asked for something there; the firewall is shut otherwise)
         ▼
- /var/lib/pai (on the LUKS volume): SQLite (WAL) · vector store · documents · models · backups
+ /var/lib/pai (on the LUKS volume): SQLite (WAL) · vector store · documents · backups
+ /var/lib/pai-models (on the LUKS volume, owned by pai-models): models; the engine and the backend can only read them
+ /var/lib/pai-downloads (on the LUKS volume, owned by pai-download): a model on its way in, until the store has taken it
 ```
 
 Each box is a separate systemd unit with its own Linux user, `ProtectSystem=strict`, `NoNewPrivileges`,
@@ -37,7 +42,13 @@ restricted address families and an AppArmor profile. Only `pai-privd` runs with 
 exposes a fixed set of operations (it is not a shell).
 
 Process rules:
-- The LLM process can only produce text. It has no network and no filesystem access beyond the model directory.
+- A helper that does what the backend may not is asked over a socket that only the backend can open, with a fixed list of operations
+  (`helper_service`). It has the rights it needs and no more: the model store needs none, the installer needs root.
+- The LLM process can only produce text. It has no network, can start no other program, and can write nothing: see
+  [LOCAL_AI_DESIGN](LOCAL_AI_DESIGN.md).
+- Nothing reaches the internet but `pai-download`, and it only while it runs: systemd opens a gate in the firewall for this one
+  account just before the service starts, and shuts it when it has ended. It runs when a person searches for a model or has
+  allowed a download, ends by itself after some seconds without work, and can reach nothing else of this machine.
 - The backend cannot become root. Privileged operations are requests to `pai-privd`, which verifies an
   **approval token**: single-use, short TTL, bound to the SHA-256 of the exact operation and arguments.
 - Credentials never enter prompts or conversation memory. Tools receive opaque secret handles that
@@ -75,19 +86,20 @@ Detail: [TOOL_EXECUTION_MODEL](TOOL_EXECUTION_MODEL.md), [MEMORY_ARCHITECTURE](M
 
 ## 6. Resource budget (8 GB RAM / 4 vCPU target)
 
-Estimates, to be measured in Phase 2:
+Measured on the image in step M2.2. The first design had estimated 1.3 to 1.6 GB for everything but the model.
 
 | Consumer | Approx. RAM |
 |---|---|
-| Kernel + systemd + services | 0.4 GB |
-| Cage + Chromium kiosk | 0.6–0.9 GB |
-| Backend + SQLite + vector store | 0.3 GB |
-| Model weights + KV cache | the remainder, ≈ 5 GB |
+| Everything but the model, with the window open | 0.5 GB, of which Chromium's own memory 0.14 GB and the backend's 0.04 GB |
+| What the kernel keeps back | 0.25 GB |
+| Model weights + KV cache | the remainder, but at most 85 % of the memory: 6.6 GB |
+| Later: vector store, documents, tools (phases 3 and 4) | not measured, they do not exist yet |
 
-KV cache size = `2 × layers × context × kv_heads × head_dim × bytes_per_element`. The model manager computes this
-from GGUF metadata before loading and refuses or warns when `weights + KV + headroom > available`.
-Consequence: on 8 GB the default tier is a 3–4B parameter model at Q4; 7–8B models are offered only when free
-memory allows (typically ≥ 12–16 GB VM). Only one large model is loaded at a time.
+KV cache size = `2 × layers × context × kv_heads × head_dim × bytes_per_element`, for the kinds of models that remember
+the whole conversation in every layer; `model_runtime/manager` knows the others too, reads all of it from the head of the
+model file, and says whether the model fits (measured: [LOCAL_AI_DESIGN](LOCAL_AI_DESIGN.md) section 9).
+Consequence: on 8 GB the default tier is a 3–4B parameter model at Q4, which leaves room for long conversations; a 7–8B
+model fits as well, with about a dozen pages of conversation. Only one large model is loaded at a time.
 
 ## 7. Challenges to the original proposal
 

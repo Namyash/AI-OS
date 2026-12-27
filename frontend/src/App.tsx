@@ -1,39 +1,87 @@
+import { useState } from 'react';
 import './App.css';
 import { AppHeader } from './components/AppHeader';
 import { StartingView } from './components/StartingView';
 import { StatusBar } from './components/StatusBar';
 import { ConversationView } from './features/conversation/ConversationView';
+import { EarlierPage } from './features/conversation/EarlierPage';
 import { InstallWizard } from './features/install/InstallWizard';
-import { NO_MODEL } from './features/model/modelStatus';
+import { ModelsPage } from './features/model/ModelsPage';
+import { describeModel } from './features/model/modelStatus';
+import { useAssistant } from './hooks/useAssistant';
 import { useBackendHealth } from './hooks/useBackendHealth';
 import { useBrowserOnline } from './hooks/useBrowserOnline';
+import { useConversation } from './hooks/useConversation';
 import { useInstaller } from './hooks/useInstaller';
 import type { ApiClient } from './services/api-client';
 
 /**
  * Full-screen shell: header, the main surface and a status bar.
- * The main surface is the conversation, except on a live session that can be installed, where it is the install wizard
- * (the backend says which; the page has no other way to reach the wizard, and shows neither before it knows). It only
- * shows what is backed by real data; features that do not exist yet have no controls here.
+ * The main surface is the conversation, the earlier ones or the page of the models, except on a live session that can be
+ * installed, where it is the install wizard (the backend says which; the page has no other way to reach the wizard, and
+ * shows nothing of all this before it knows). It only shows what is backed by real data; features that do not exist yet
+ * have no controls here.
+ *
+ * What the model does and the conversation belong to the shell, so that both go on while the person looks at another page.
  */
 export function App({ client }: { client: ApiClient }) {
   const backend = useBackendHealth(client);
   const browserOnline = useBrowserOnline();
   const installer = useInstaller(client);
+  const { assistant, refresh, use, stopUsing } = useAssistant(client);
+  const conversation = useConversation(client, refresh);
+  const [surface, setSurface] = useState<'conversation' | 'earlier' | 'models'>('conversation');
+
+  const model = describeModel(assistant);
+  const toConversation = () => setSurface('conversation');
+
+  const mainSurface = () => {
+    if (installer.status === 'ready') {
+      const { state, contact, refresh: askAgain } = installer;
+      return <InstallWizard client={client} state={state} contact={contact} refresh={askAgain} />;
+    }
+    if (installer.status === 'checking' || assistant === null) {
+      return <StartingView />;
+    }
+    switch (surface) {
+      case 'conversation':
+        return (
+          <ConversationView
+            assistant={assistant}
+            controls={conversation}
+            onOpenModels={() => setSurface('models')}
+            onOpenEarlier={() => setSurface('earlier')}
+          />
+        );
+      case 'earlier':
+        return (
+          <EarlierPage
+            client={client}
+            onOpen={(stored) => {
+              conversation.open(stored);
+              toConversation();
+            }}
+            onDeleted={conversation.forget}
+            onBack={toConversation}
+          />
+        );
+      case 'models':
+        return (
+          <ModelsPage
+            client={client}
+            assistant={assistant}
+            onUse={use}
+            onStopUsing={stopUsing}
+            onBack={toConversation}
+          />
+        );
+    }
+  };
 
   return (
     <div className="app-shell">
-      <AppHeader modelLabel={NO_MODEL.label} modelReason={NO_MODEL.reason} />
-      {installer.status === 'checking' && <StartingView />}
-      {installer.status === 'unavailable' && <ConversationView model={NO_MODEL} />}
-      {installer.status === 'ready' && (
-        <InstallWizard
-          client={client}
-          state={installer.state}
-          contact={installer.contact}
-          refresh={installer.refresh}
-        />
-      )}
+      <AppHeader modelMark={model.mark} modelLabel={model.label} modelReason={model.reason} />
+      {mainSurface()}
       <StatusBar backend={backend} browserOnline={browserOnline} />
     </div>
   );

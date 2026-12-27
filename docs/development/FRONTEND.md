@@ -1,6 +1,6 @@
 # Frontend
 
-Status: Phase 1. The interface is on the image and is used there by the end-to-end tests, in the real kiosk with real key
+Status: Phase 2. The interface is on the image and is used there by the end-to-end tests, in the real kiosk with real key
 presses (see [Verification record](#verification-record)). The page holds no credential: the kiosk launcher signs the window in
 with a session cookie, as specified in [KIOSK_SESSION_DESIGN](../architecture/KIOSK_SESSION_DESIGN.md). What works end to end is in
 [DEVELOPMENT_STATUS.md](../../DEVELOPMENT_STATUS.md).
@@ -13,10 +13,11 @@ same session check as its API, and Chromium runs it full-screen in a kiosk (see 
 
 | Area | What is real | What is deliberately absent |
 |---|---|---|
-| Header | Product name. Model indicator: "No model loaded" with the reason. | Model picker, settings, account menu. |
-| Conversation | An empty state saying the assistant is not available yet and why; a message box that is **disabled** with its reason beside it. | Messages, history, sending. The model runtime starts in Phase 2. Any statement about approvals, where data lives or what runs where: those appear with the features that make them true. |
+| Header | Product name. How the model is: "No model loaded", "Loading ...", its name, or "Model failed", with the reason where there is one. | Model picker, settings, account menu. |
+| Conversation | Writing to the model, its answer word by word, stopping it, a new conversation, the earlier ones (see [The conversation](#the-conversation)). While one cannot write, the message box is **disabled** with its reason beside it. | Any statement about approvals, where data lives or what runs where: those appear with the features that make them true. |
+| Models | The models that are on this computer and which of them is in use, what lies in its disc drives, finding one on huggingface.co and downloading it, and how far it is with one that is coming in (see [The models](#the-models)). | Other collections, and models that need an account there. |
 | Status bar | Backend state from `GET /health`; the browser's own online/offline report, labelled as such. | Anything the backend cannot tell us yet. |
-| Navigation | None. | Memory, files, tasks and settings screens: they appear with the features behind them. |
+| Navigation | From the conversation to the models and to the earlier conversations, and back. | Memory, files, tasks and settings screens: they appear with the features behind them. |
 
 ## Setup
 
@@ -114,21 +115,28 @@ frontend/
   public/                  favicon and the font licence, copied into dist/
   src/
     main.tsx               startup: create client, render
-    App.tsx                the shell: header, the main surface (the conversation, or the install wizard on an installable live session), status bar
+    App.tsx                the shell: header, the main surface (the conversation, the earlier ones or the models, or the install wizard on an installable live session), status bar
     services/              the only place the UI performs I/O
-      api-client.ts        same-origin GET and POST with timeout, typed errors (with the installer's reason and detail on a refusal); no credential
+      api-client.ts        same-origin GET, POST and DELETE with timeout, typed errors (with a helper's reason and detail on a refusal); a POST that is answered with a stream of events; no credential
+      event-stream.ts      reads such a stream (`text/event-stream`)
+      assistant.ts         which model is in use, loading and unloading one, and the runtime guards for the replies
+      conversations.ts     the same for the conversations, sending a message, and stopping the answer
       install.ts           the install wizard's calls and the runtime guards for their replies
+      models.ts            the same for the models
+      downloads.ts         the same for finding and downloading one
       api-error.ts         ApiError and its kinds
       health.ts            the /health type and its runtime type guard
-      guards.ts            isRecord, shared by the guards
-    hooks/                 useBackendHealth (polling with backoff), useBrowserOnline, useInstaller (is this an installable live session, and how far is it)
-    components/            AppHeader, StatusBar, StartingView, ScrollArea, StateMark, Icon, Orb
+      guards.ts            what the guards share: isRecord, isText, isCount
+    hooks/                 useRepeated (the one loop that asks the backend again and again), and on top of it useBackendHealth, useInstaller (is this an
+                           installable live session, and how far is it), useAssistant, useConversations, useModels and useDownload; useConversation (the conversation on
+                           the screen and the answer that is being written), useFollowEnd, useAttempt (one action of a button), useFocusWhenShown, useBrowserOnline
+    components/            AppHeader, StatusBar, StartingView, PageLayout (the frame of a page on a pane), ScrollArea, StateMark, Icon, Orb, formatSize
     features/
-      conversation/        EmptyState, Composer (disabled), ConversationView
-      model/               what the UI says about the model ("No model loaded")
+      conversation/        the conversation: messages, message box, what stands there before the first message; the page of the earlier ones
+      model/               the page of the models, and what the UI says about the model in use (modelStatus.ts)
       install/             the install wizard: disk, account, passphrase, review, progress, recovery key, restart
     assets/                the pictures, computed by scripts/design/render_glass.py
-    styles/                tokens.css (design tokens), base.css, glass.css (the panes), controls.css (buttons, fields, choices)
+    styles/                tokens.css (design tokens), base.css, glass.css (the panes), controls.css (buttons, fields, choices, notes, progress bars)
     test/                  Vitest setup and shared fakes
   tests/                   checks that read files or run the tooling: privacy contract, layering, proxy and token file, production bundle, package contract, contrast on glass, layout rules
     support/               helpers that read and scan the source
@@ -153,10 +161,14 @@ Only this, nothing more:
 - The install routes of [API_DOCUMENTATION](API_DOCUMENTATION.md#install-endpoints), used only by the install wizard (below). `GET /v1/install/state`
   answering `{"available": false}` (an installed system) ends the question: the page shows the conversation. They get 20 s
   for a reply instead of 5 s, because the backend itself waits up to 15 s for the install helper; a test keeps this order.
+- The routes about [talking to a model](API_DOCUMENTATION.md#talking-to-a-model): the assistant, the conversations, and a message, which is answered with a
+  stream of events. The page waits 20 s for a reply, and through 60 s of silence in a stream, in which the backend gives a sign of life every second
+  (`tests/conversation-contract.test.ts` compares these times, and the words both sides use).
+- The model routes of the [same document](API_DOCUMENTATION.md#model-endpoints) and those under `/v1/downloads`, used only by the page of the models (below), with the same patience.
 
 The reply is checked at run time by the hand-written guard `isHealthResponse` (`services/health.ts`) because it comes from
 outside the page. A reply that fails the check is treated as a failure (`unreachable`, cause "unexpected reply"), never as
-"connected". Requests are `GET` to read and `POST` (a JSON body or none) to act, each with `credentials: 'same-origin'`, `cache: 'no-store'`, `referrerPolicy: 'no-referrer'`
+"connected". Requests are `GET` to read, `POST` (a JSON body or none) to act and `DELETE` to take away, each with `credentials: 'same-origin'`, `cache: 'no-store'`, `referrerPolicy: 'no-referrer'`
 and `redirect: 'error'`. A redirect is therefore an error, so `/health` must be served at exactly that path.
 
 ## Session contract
@@ -245,8 +257,9 @@ shown while the backend does not answer), so a page reloaded half way lands wher
 | `failed` | What went wrong (the installer's line), that the disk may be partly written, and the steps again from the top (the passphrase has to be typed again). |
 | `succeeded` | The recovery key on request, then (after the user says they have kept it) the restart. |
 
-Every page has the same frame (`StepLayout.tsx`) and the same size, from the first question to the restart: which of the four questions it is, its title,
-its content, and its buttons on a line that stays in sight while the content scrolls. So the title stays where it is from question to question, and the buttons on every page.
+Every page has the same frame (`components/PageLayout.tsx`) and the same size, from the first question to the restart: which of the four questions it is, its
+title, its content, and its buttons on a line that stays in sight while the content scrolls. So the title stays where it is from question to question, and the
+buttons on every page.
 
 Two things the wizard does not take for granted. **The answer to the start can get lost** although the installation began: the next look at the installer
 settles it, and a run that has already failed is reported like any other failure. When the answer does come, the page still stays on the last question, with
@@ -259,6 +272,88 @@ a component that exists only while the installer says it is waiting to be confir
 for names and passphrases are the installer's, not the page's: the page only shows the length limits it was given and the installer's own sentence when it
 refuses something. What the wizard cannot do: pick a disk the installer would refuse, start with a name typed for another disk, or restart before the key
 is confirmed (the installer enforces each; see [INSTALL_WIZARD_DESIGN](../architecture/INSTALL_WIZARD_DESIGN.md)).
+
+## The conversation
+
+`useAssistant` knows which model is in use: it asks at once, every second while one is being loaded and otherwise every 15 s, because a model can also end by
+itself. When an answer has failed or a message was refused it asks at once. The header says what it knows, as a polite live region.
+
+Before the first message the page says what comes next: "Choose a model to begin" with a button to the models, "Loading ..." or "Talk to ..." with the model's
+name. While it is not known yet it says only that the system is starting. All these words are in `features/model/modelStatus.ts`.
+
+`useConversation` holds the conversation on the screen and the answer that is being written. It belongs to the shell and not to the page, so an answer goes on and
+a message that was begun stays while the person looks at the models, an earlier conversation or a new one. There is one answer at a time.
+
+- **Sending.** Enter sends, Shift+Enter begins a new line. What was typed stays in the box until the backend has taken the message (`begin`), also when it is
+  refused, when nobody answers, or when another conversation is opened. The reason stands beside the box, in the backend's own words where it has some.
+- **The answer** first says "Reading" (the model reads the conversation, which can take long), then perhaps "Thinking", and then grows. "Stop" ends it. One
+  that was stopped or broke off says so, with the backend's reason if it gave one. New words are shown at most ten times a second.
+- **The view follows** the end while the person is there (`useFollowEnd`). Whoever scrolls up is left alone, from the first pixel, until they are back at the end.
+- **When the connection breaks** the words stay, the page asks for the conversation until it gets it, and then shows what was stored, and says so. The backend
+  stores an answer every two seconds, so a few words can be missing.
+- **What to think of an answer.** When all is well, the line beside the message box says: "Answers can be wrong or made up." A real model has shown the need (LOCAL_AI_DESIGN, "A real model"). The sentence is short
+  enough for one line beside three buttons, so the box keeps its height when an answer begins and ends.
+- **What the model no longer sees**, because the conversation has become longer than it can remember, is said in one line above the last question.
+- **The earlier conversations** are a page of their own (`EarlierPage.tsx`): open one, or delete it after one more question.
+
+An answer was written by a model, which may repeat what a stranger has told it. So messages are text and never HTML. Line breaks and spaces are kept, and what
+stands between two fences (```` ``` ````) is put into a block of its own (`messageParts.ts`); every other sign that models use to lay out a text is shown as it is.
+
+The focus is never lost, and never taken from somebody who has gone on to something else. It is in the message box whenever one can write. While an answer is
+written it is at the messages, so that the arrow keys scroll them, and goes back afterwards, but not from somebody who has scrolled up to read. When one cannot
+write it is at the heading, and the first Tab leads to "Models". A screen reader hears an answer once, when it is finished, from a live region of its own.
+
+It has to be cheap, because the processor that draws the page is the one the model thinks with. Only the last message is drawn again while it grows (`memo`), every
+line is an element of its own, and the style sheet says that nothing depends on it (`contain`). Without that the browser laid out the whole page for every new
+word, and with 200 messages an update took more than three times as long. With it, an answer of 20 words a second takes about 14 % of a processor core, with
+2 messages before it or with 200 (Chrome without a graphics card on the development computer, 26 December 2026; not measured on the image).
+
+## The models
+
+"Models" on the page of the conversation leads to the page of the models (`features/model/ModelsPage.tsx`), and "Back" leads back. Everything on it is what the
+backend says. From top to bottom:
+
+- **What is going on:** how far it is with a model that is coming in, from a disc or from the internet, a way to stop it, and how it ended. The page can be left
+  meanwhile: the work goes on, and the page shows it again. A good end is only worth a note for whoever has waited for it here, because the model is in the list.
+  Why something failed stays until the next one, because nothing else says it.
+- **On this computer:** every model with its file, its size, the day it came, whether it fits into the memory, and its checksum to compare with what the publisher
+  says. "Use" has the assistant load it, and "Stop using" ends that. "Use" is there for every file that is a model, also for one that seems too large: the backend
+  decides, and a refusal is shown beside the button in its own words. The model in use says so instead of whether it would fit, and it cannot be deleted before one
+  has stopped using it. "Delete" asks once more. Two models can have the same name (two packings of one, for example): then the buttons and the question name the
+  file as well.
+- **In the disc drive:** what lies in each drive. A model that can be brought in has a button; one that cannot says why. The discs are read when the page opens,
+  after "Look again", and when the list of models has changed. The page explains how a model gets onto a disc.
+- **From the internet:** finding any model on huggingface.co and allowing its download.
+
+The page itself reaches nothing but the backend. What a service of the backend asks huggingface.co for, and when, is always the person's doing:
+
+| What the person does | What goes out |
+|---|---|
+| Opens the page, looks again, watches the progress | Nothing. `GET /v1/downloads` only reads what the download service has written down. |
+| "Search" | The words in the field. The page says so above it, before anything happens. |
+| "Show files" | Which entry of the result. |
+| "Choose" | Nothing. It opens the last question: name, size and licence of the file, "Download" or "Not now". |
+| "Download" | Which file, in exactly the version that was shown. This is the permission. |
+| "Go on", after the connection broke | Which entry it was, because what is known of such a download does not say which version it was; then the file, from where it stopped. "Give up" deletes what has come in. |
+
+A received file is checked and brought in by the backend itself, and the page says so until the model is in the list. That can be stopped like the download, and nothing
+of the file is kept then. Entries that need an account at huggingface.co, and
+files that cannot be downloaded, say why instead of having a button. When there is no download service, one sentence says so and the rest of the page works.
+
+The page asks once a second while something is coming in, for the download (`useDownload`), for the import, or for both while a received file is being brought in
+(`useModels`). Otherwise it asks only after the person did something. The lists are not drawn again for that (`memo`).
+
+What it does not take for granted:
+
+- **An answer can get lost** although the thing was done. So after everything the person asks for the page looks how things are, and complains only when it was not done.
+- **The store can be silent**, for example while the machine is busy: the models are shown all the same, because the backend reads them itself.
+- **The focus must not get lost** when what had it disappears (a button, the progress, a deleted model): what comes in its place takes it, but never away from
+  something the person has gone on to. Chromium also takes the focus from a button that is `disabled`, so one that waits for its answer is only marked as off
+  (`aria-disabled`, `ActionButton.tsx`).
+- **A button can have become another one** by the second press of a double click ("Use" turns into "Stop using"), so that press does not count.
+- **What has been asked for can appear below the edge**: results and files are brought into sight, unless the person has gone on to something else (`useInSight.ts`).
+
+Names on a disc, in a model file and at huggingface.co, and licences, were written by strangers. They are shown as text and used for nothing else.
 
 ## What the status bar means
 
@@ -287,7 +382,7 @@ outbound traffic is blocked by default, so "online" does not mean the internet i
   and tinted; along the rim sharp and a little larger, as the rounded edge of a thick pane enlarges what is behind it
   (`styles/glass.css`). It is drawn once and then left alone, which three things take care of: what stands on a pane has a layer
   of its own; all pages of the wizard have the same size; and an area fades out at its edges only while there is something to
-  scroll (`components/ScrollArea.tsx`). Measured with the image's Chromium in the real `cage`, on one processor core without a
+  scroll (`components/ScrollArea.tsx`). The pane of the conversation takes all the room there is, whatever stands on it, for the same reason. Measured with the image's Chromium in the real `cage`, on one processor core without a
   graphics card:
 
   | | Look before | Sea glass |
@@ -318,9 +413,8 @@ outbound traffic is blocked by default, so "online" does not mean the internet i
   ring >= 3:1, in both themes. The outline of a quiet button is fainter: there the label says what it is. Colour follows `prefers-color-scheme`; there is no manual switch.
 - **Keyboard and focus.** Everything that can be operated shows a 3 px ring when it has the focus. In the install wizard the heading of
   each page takes the focus when the page appears (without a ring: nothing can be done with it), and so does the recovery key when it replaces the button that showed it (`useFocusWhenShown`),
-  so a screen reader announces them and the first Tab reaches the first control. On the assistant page nothing is interactive yet
-  (the message box and Send are disabled, which is correct), so the only focusable thing is the conversation area when it scrolls,
-  which Chromium makes keyboard-focusable.
+  so a screen reader announces them and the first Tab reaches the first control. The page of the models does the same. Where the focus is on the page of the
+  conversation: [The conversation](#the-conversation). Its ring goes around the whole pane there, as an element of its own, so that the glass is not drawn again.
 - **Motion.** What moves answers the person, is over within 300 ms, and a test keeps it so: a pressed button gives way. A new page is
   simply there. Nothing turns or pulses by itself. One small turning mark took 31 % of a processor core for as long as the
   installation ran, against 2 % without it; the current step's mark moves on once with each answer of the installer (every
@@ -337,19 +431,30 @@ the node environment):
 
 | File | Guards |
 |---|---|
-| `services/api-client.test.ts` | Plain same-origin GET with `credentials: 'same-origin'` and no `Authorization` header or URL secret; no cache, no referrer, no redirects; no request to another origin; 401 maps to `unauthorized` with its own wording (no token, URL or backend text); every other error kind; timeout and cancellation, and a request that was already cancelled is never handed to the transport. |
+| `services/api-client.test.ts` | Plain same-origin requests with `credentials: 'same-origin'` and no `Authorization` header or URL secret; no cache, no referrer, no redirects; no request to another origin; 401 maps to `unauthorized` with its own wording (no token, URL or backend text); every other error kind; timeout and cancellation, and a request that was already cancelled is never handed to the transport. |
 | `services/health.test.ts` | `/health` guard accepts the contract and rejects malformed bodies; malformed replies fail as invalid. |
 | `hooks/useBackendHealth.test.tsx` | State transitions, poll interval, backoff doubling and cap, reset on success, a 401 is asked again at the slowest pace and the window recovers when there is a session again, while a 403 is retried like any failure, unmount cancels; a failure that is not an `ApiError` is shown as unreachable, logged and retried instead of ending polling. |
 | `hooks/useBrowserOnline.test.tsx` | Follows the browser's online and offline events. |
 | `components/StatusBar.test.tsx` | Every backend state and cause is worded truthfully; the no-session copy names the problem and the way back and mentions no token, URL or address, and is not shown as retrying; browser line is labelled as browser-reported; a change updates the same polite live regions in place and does not move focus. |
-| `App.test.tsx` | The shell renders truthful states, including "No valid session" on a 401; "No model loaded" with reason; the empty state says the assistant is not available and promises no approval, storage or local-only guarantee; composer disabled with reason, linked to it, and unable to take focus; no navigation or invented controls; landmarks. |
+| `App.test.tsx` | The shell renders truthful states, including "No valid session" on a 401; every state of the model in the header, in one live region; nothing is claimed before it is known; no approval, storage or local-only guarantee is promised; composer disabled with reason, linked to it, and unable to take focus; the way to the models, using one there, and back to the message box; no other controls; landmarks. |
+| `services/assistant.test.ts`, `services/conversations.test.ts`, `services/event-stream.test.ts` | Replies and events of the wrong shape; a stream that is cut anywhere, breaks, is cancelled or goes silent; what is asked for and how long. |
+| `hooks/useAssistant.test.ts` | How often it asks in each state, with backoff; loading and unloading, a refusal, a lost answer, an old answer that comes late. |
+| `hooks/useConversation.test.ts`, `hooks/useConversations.test.ts`, `hooks/useFollowEnd.test.tsx` | Sending, growing at most ten times a second, stopping in every phase; what was typed is kept; a broken connection; an answer that goes on while another conversation is on the screen; following the end, and leaving alone whoever scrolls up. |
+| `features/conversation/*.test.ts(x)`, `features/model/modelStatus.test.ts` | The page through the whole shell: headings, keys, every reason beside the message box, the focus, what a screen reader hears, only the growing message is drawn again, text that looks like HTML; the parts of a message; the list of the earlier conversations, opening and deleting; all wording. |
+| `components/AppHeader.test.tsx` | The state of the model changes in the same place; nothing can be pressed. |
+| `tests/conversation-contract.test.ts` | The page and the backend agree on the states, the events and the longest message; the page is more patient than the backend. |
 | `tests/backend-proxy.test.ts` | The proxy default equals the backend's default address (read from `backend/core/config.py`) and the one written in `.env.example` and here; the loopback-only guard on `PAI_BACKEND_URL` (look-alike hosts, credentials in the URL, other schemes, the message never echoes the value); the dev token file: read, trimmed, re-read for every request, missing, empty and malformed files send no header and warn once without echoing content, a relative path and a non-loopback target are refused before anything can be injected; `build` ignores the variables and the dev and preview servers share one proxy; every path the UI calls is forwarded; the origin is rewritten for the dev server's own page and for nobody else; the test runner does not load the proxy settings. |
 | `tests/dev-proxy.test.ts` | The real `vite.config.ts` dev server in front of a stand-in backend: the header reaches the backend and not the page, a replaced token file is picked up without a restart, a missing file or no variable forwards the request without a header; a post from the page reaches the backend as its own page's, one from another site with its own origin. |
 | `hooks/useInstaller.test.tsx`, `features/install/*.test.ts(x)`, `services/install.test.ts` | The install wizard: every step, refusal and failure, a lost answer, a changed disk list, what is sent, and that neither secret stays in the page. |
 | `tests/installer-contract.test.ts` | Every step the installer has today reads as a sentence on the progress page; the page waits longer for the installer than the backend does. |
-| `features/install/StepLayout.test.tsx` | The frame of a wizard page: named by its title alone, which question it is, buttons outside the part that scrolls, focus on the heading without scrolling a notice away, Enter does not reload the page. |
-| `tests/layout-contract.test.ts` | Every area that scrolls holds the hidden texts in it, so the page itself never gets a second scrollbar; what moves is short, ends, and is not there under `prefers-reduced-motion`; no filter is computed over a pane; what stands on a pane has a layer of its own, all pages of the wizard have one size and nothing fades that cannot scroll, so that the glass is drawn once; no text on the untinted rim; the colour of an outline is never a fill. |
-| `components/ScrollArea.test.tsx` | The area says when it holds more than it can show, watching both its own size and its content's. |
+| `features/model/ModelsPage.test.tsx`, `features/model/wording.test.ts`, `hooks/useModels.test.ts`, `services/models.test.ts` | The page of the models: what is here and what lies in the drives, with every reason; using one, stopping that, each refusal and failure; bringing one in, its progress and each way it can end, a refusal, a lost answer, a silent store; stopping; deleting, only after asking and never the one in use; two with the same name; where the focus goes; double clicks; replies of the wrong shape. |
+| `features/model/InternetSection.test.tsx`, `hooks/useDownload.test.ts`, `services/downloads.test.ts` | Downloading, through the whole page: nothing goes out before a button is pressed; searching, the files and why one cannot be had; the last question, and that exactly what it showed is asked for; the way from the progress over the check into the list; stopping, going on, giving up; a missing service, a lost answer, old news; words of strangers are only text. |
+| `tests/models-contract.test.ts` | The page and the backend agree on the words for whether a model fits, on how an import or a download can stand, after which failure one can go on, and on how much one can search for; the page waits longer than the backend does. |
+| `hooks/useRepeated.test.ts` | The loop behind every question that is asked again: the delay comes from the answer, asking now replaces what was planned, nothing goes on after the page is gone. |
+| `components/PageLayout.test.tsx` | The frame of a page: named by its title alone, which question it is, buttons outside the part that scrolls, focus on the heading without scrolling a notice away, Enter does not reload the page. |
+| `components/formatSize.test.ts` | Sizes as a person reads them. |
+| `tests/layout-contract.test.ts` | Every area that scrolls holds the hidden texts in it, so the page itself never gets a second scrollbar; what moves is short, ends, and is not there under `prefers-reduced-motion`; no filter is computed over a pane; what stands on a pane has a layer of its own, all pages of the wizard have one size and nothing fades that cannot scroll, so that the glass is drawn once; a new word lays out its own message only; words of others break anywhere; no text on the untinted rim; the colour of an outline is never a fill. |
+| `components/ScrollArea.test.tsx` | The area says when it holds more than it can show, watching both its own size and its content's; it can take the focus when nothing in it can. |
 | `tests/production-bundle.test.ts` | A real production build with the dev variables set to marker values: no variable name, path, token, proxy target, `Authorization` or `Bearer` text in any output file. |
 | `tests/package-contract.test.ts` | Every package of the lock file accepts the Node versions `engines` names, and `engines` includes Debian's; it names no npm version; the lock file records the same engines. |
 | `tests/architecture.test.ts` | The layering above: each folder imports only the folders it may; nothing under `src/` imports from outside `src/`. |
@@ -382,10 +487,15 @@ The type check, the lint, the tests and the build are part of `scripts/test/run-
   for the light theme, 258 kB for the dark one. A window loads the pictures of its own theme only.
 - **Not checked:** a screen reader, a real display.
 
+The page of the conversation is younger (2026-12-26). It was looked at in Chrome without a graphics card, in front of a made-up backend that serves the built page
+under the strict policy above: every state at 640x480, 800x600, 1280x800 and 1920x1080, light and dark, without transparency and with strong contrast, with long
+names, long words, long messages and a connection that really breaks, and the whole way from the start page to a finished answer with keys only. On the image, in its own Chromium and kiosk and with the real backend, the end-to-end
+test goes from the models to an answer and to the earlier conversations, in the emulator's small window and with our toy model. Not checked yet: the pages in front of a real model.
+
 ## Known limits
 
-- **No model, no chat.** The message box cannot be enabled: there is no model runtime and no backend endpoint for chat. Adding
-  them replaces `features/model/modelStatus.ts` with real data and gives `Composer` a submit handler.
+- **A conversation cannot be renamed or searched**, a message cannot be changed or sent again, and nothing can be copied with a button. Of what models use to lay
+  out a text, only blocks of code are shown as such: no bold text, lists or tables.
 - **The page cannot end a lost session by itself.** After a `401` it shows "No valid session" and asks again every 30 s; it recovers as
   soon as whatever installs the cookie has done so. A backend restart ends every session, so on the kiosk the launcher must start a new one.
 - **The cookie is ambient authority inside the page.** HttpOnly hides the session id from script but not from the requests
@@ -393,7 +503,7 @@ The type check, the lint, the tests and the build are part of `scripts/test/run-
   are what limit that.
 - **Development token file.** `PAI_DEV_TOKEN_FILE` gives the dev and preview proxies the same power as the token to anyone
   who can reach those servers; they listen on `127.0.0.1` only and refuse a non-loopback backend, so this is limited to local accounts that can open that port.
-- **Only `/health` and the install routes exist.** The UI calls nothing else; `BACKEND_PATHS` and the client grow with the backend.
+- **The UI calls only what is listed under [Backend contract](#backend-contract-the-ui-relies-on).** `BACKEND_PATHS` and the client grow with the backend.
 - **English only.** Text is hard-coded; there is no translation layer. The bundled font covers Latin and Latin Extended; other
   scripts typed by a user render in a system font.
 - **Dependency versions are bounded by the image's Node, 20.19.** Vitest 5 needs Node >= 22.12 and `@testing-library/jest-dom` 7

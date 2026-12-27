@@ -1,0 +1,21 @@
+# The connection to the service that fetches AI models from the internet (model_runtime/downloads,
+# docs/architecture/LOCAL_AI_DESIGN.md).
+#
+# As with pai-models.socket: systemd owns it, starts pai-download.service with the first request, and only the backend's own
+# account may connect. Starting the service opens the firewall for it. So whoever only wants to know how far a download is
+# reads its note instead (/var/lib/pai-download-state/state.json) and does not come here. backend/core/config.py
+# (DEFAULT_DOWNLOADS_SOCKET) names the same path; a test keeps the two equal.
+[Unit]
+Description=Private AI OS model download socket
+
+[Socket]
+ListenStream=/run/pai-download.sock
+SocketUser=pai
+SocketGroup=pai
+SocketMode=0600
+Accept=no
+# One connection at a time is all the service serves; a few may wait.
+Backlog=8
+
+[Install]
+WantedBy=sockets.target

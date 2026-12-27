@@ -3,6 +3,8 @@
 # the image installer step). tests/security/test_systemd_units.py holds every unit in the image to one baseline.
 [Unit]
 Description=Private AI OS backend
+# What InaccessiblePaths= below hides has to be there when this service starts: a folder that is made later would be visible.
+After=systemd-resolved.service systemd-tmpfiles-setup.service
 
 [Service]
 Type=exec
@@ -42,6 +44,10 @@ ProtectSystem=strict
 ProtectHome=yes
 PrivateTmp=yes
 PrivateDevices=yes
+# Here lies the private connection of the resolver, which looks up names for anybody who asks. While a model is being fetched it can
+# reach the internet, and a name can carry a message: that would be a way out for this service, which has no use for names at all.
+# (The other two ways to it are closed by /etc/nftables.conf and by /etc/dbus-1/system.d/pai-resolver.conf.)
+InaccessiblePaths=-/run/systemd/resolve
 ProtectKernelTunables=yes
 ProtectKernelModules=yes
 ProtectKernelLogs=yes
