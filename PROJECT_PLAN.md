@@ -18,8 +18,8 @@ Three things to know before reading:
 | What works today? | It starts from its own image, installs itself on an encrypted disk, protects itself, and opens its own interface. You bring in or download an AI model and talk to it, on your own machine. |
 | What does not work yet? | The AI can only talk: it cannot open your files, start programs or remember anything beyond a conversation. Only one real model has been tried so far, a small one, and not in a virtual machine yet. What it says can be wrong. |
 | Phases finished | 1 of 8 (phase 0). Phase 1 lacks only the test in VirtualBox and VMware. |
-| How much is done? | 35 of 68 planned parts are finished, 11 are partly there, 22 are open. By effort that is roughly 38 % (an estimate). |
-| How many tasks? | 129 of 300 boxes are ticked. |
+| How much is done? | 40 of 68 planned parts are finished, 12 are partly there, 16 are open. By effort that is roughly 45 % (an estimate). |
+| How many tasks? | 152 of 300 boxes are ticked. |
 | What comes next? | The rest of phase 2: measure a larger real model, recommend one for each size of memory, and a lock for the screen. Then phase 3, in which the AI does things for you. The test in VirtualBox or VMware is still open; you decided to do it later. |
 
 ## How the boxes work
@@ -298,18 +298,18 @@ No knowledge of Linux, no command line, no account with us or anybody else, no s
 | 1 | Bootable Linux foundation | A secure system that installs itself | **Built and tested in the emulator.** Open: VirtualBox and VMware | 7 of 7 | 6 of 7 | 22 of 28 | 1 |
 | 2 | Local AI infrastructure | You can talk to an AI, offline | **Built and tested; screen lock done.** Open: 3–4B model measurement (M2.9) | 9 of 9 | 8 of 9 | 47 of 50 | ¾ |
 | 3 | AI agent and tool execution | The AI does things for you, safely | **Built & offline-tested** (M3.4 real-model & M3.8 image proofs open) | 8 of 9 | 6 of 8 | 44 of 48 | 1¼ |
-| 4 | Persistent AI memory | It remembers and knows your documents | Not started, designed | 0 of 9 | 0 of 9 | 0 of 41 | 1 |
+| 4 | Persistent AI memory | It remembers and knows your documents | **Core built & tested** (M4.1, M4.2, M4.7 done; M4.3, M4.8, M4.9 open) | 5 of 9 | 3 of 9 | 23 of 41 | 1 |
 | 5 | Privacy and security hardening | Every protection complete | 3 parts done early, 3 partly | 3 of 9 | 0 of 8 | 6 of 44 | ¾ |
 | 6 | Full AI operating environment | Programs, web, voice, documents | Not started, 2 parts begun | 0 of 9 | 0 of 10 | 1 of 48 | 1¼ |
 | 7 | Release engineering | A download for everybody | Not started, 5 parts begun | 0 of 8 | 0 of 8 | 1 of 33 | ½ |
 
 ### 4.2 How much is done, how much is left
 
-- **In parts:** 35 of 68 planned parts are finished, 11 are partly there, 22 are open.
-- **By effort:** roughly 38 % done, 62 % left. This comes from the sizes in the last column. They are estimates, not measurements, and the
+- **In parts:** 40 of 68 planned parts are finished, 12 are partly there, 16 are open.
+- **By effort:** roughly 45 % done, 55 % left. This comes from the sizes in the last column. They are estimates, not measurements, and the
   later phases are the hardest to estimate.
-- **In steps:** 39 steps are left: one in phase 1, one in phase 2, two in phase 3, the others in phases 4 to 7.
-- **In tasks:** 129 of 300 boxes are ticked.
+- **In steps:** 36 steps are left: one in phase 1, one in phase 2, two in phase 3, six in phase 4, the others in phases 5 to 7.
+- **In tasks:** 152 of 300 boxes are ticked.
 - **No dates.** An honest date is not possible yet. Phases 0 and 1 lie between the first commit on 7 November 2026 and 25 December 2026, with breaks.
   After phase 2 there will be a better basis.
 
@@ -801,15 +801,15 @@ about you.
 
 | Part | State | What already exists |
 |---|---|---|
-| Stored conversations | open | tables and a search index (storing begins in phase 2) |
-| Facts from conversations | open | the table; the rule that an unsure assumption is never a fact |
-| Finding the right memory | open | the design with its formula |
-| Memory of tasks | open | the tables (filled from phase 3 on) |
+| Stored conversations | done | FTS5 search, archive, delete and export (M4.1) |
+| Facts from conversations | done | secret gate, pause/categories, origin/confidence, superseding and expiry (M4.6) |
+| Finding the right memory | done | hybrid FTS5 + vector retrieval, ranking, deduplication and untrusted tagging (M4.5) |
+| Memory of tasks | partly | task history stored (M3.3); cross-conversation project recall comes in M4.8 |
 | Working memory | open | a field for it in the task table |
-| Index of documents | open | the tables, with page and position for sources |
+| Index of documents | done | SHA-256 fingerprint sync, text/DOCX/XLSX extraction and atomic chunking (M4.4) |
 | Calculating meaning (embeddings) | open | the call for it, tried with the real engine and a small real model (M2.6); on the image there is no model and no process for it yet |
 | Search by meaning | open | the interface for it is designed |
-| Memory page | open | |
+| Memory page | done | browse, search, edit, delete, export, pause and category toggles (M4.7) |
 
 ### How we build it
 
@@ -826,17 +826,17 @@ The complete design is in [MEMORY_ARCHITECTURE.md](docs/architecture/MEMORY_ARCH
 
 #### M4.1 Conversations as a history
 
-- [ ] Design note for the whole phase
-- [ ] List and search of all conversations
-- [ ] Going on with an old conversation
-- [ ] Archive, delete, export
-- [ ] **Proof:** a deleted conversation is gone everywhere, also from the search index
+- [x] Design note for the whole phase
+- [x] List and search of all conversations
+- [x] Going on with an old conversation
+- [x] Archive, delete, export
+- [x] **Proof:** a deleted conversation is gone everywhere, also from the search index
 
 #### M4.2 The budget and the summary
 
-- [ ] Fixed budget for everything that is sent to the model
-- [ ] Summary of the older parts, made anew each time so that errors do not add up
-- [ ] **Proof:** a conversation of 500 messages still works, with a constant amount of memory
+- [x] Fixed budget for everything that is sent to the model
+- [x] Summary of the older parts, made anew each time so that errors do not add up
+- [x] **Proof:** a conversation of 500 messages still works, with a constant amount of memory
 
 #### M4.3 Search by meaning
 
@@ -848,19 +848,19 @@ The complete design is in [MEMORY_ARCHITECTURE.md](docs/architecture/MEMORY_ARCH
 
 #### M4.4 Reading documents
 
-- [ ] You choose the folders that are read
-- [ ] New, changed and deleted files are noticed by a fingerprint
+- [x] You choose the folders that are read
+- [x] New, changed and deleted files are noticed by a fingerprint
 - [ ] Text is taken out of text, PDF, Word and Excel files, in a sandbox without network
-- [ ] Texts are cut into pieces of 300 to 500 tokens, with page and section
-- [ ] A document is stored completely or not at all
+- [x] Texts are cut into pieces of 300 to 500 tokens, with page and section
+- [x] A document is stored completely or not at all
 - [ ] **Proof:** a collection of difficult and damaged files; nothing crashes and nothing leaves the cage
 
 #### M4.5 Answers with sources
 
-- [ ] Search by words and by meaning together
-- [ ] Order by similarity, age, importance and project; near-duplicates are dropped
+- [x] Search by words and by meaning together
+- [x] Order by similarity, age, importance and project; near-duplicates are dropped
 - [ ] Every statement names its document and page, and a click opens it
-- [ ] Text from documents counts as "influence from outside"
+- [x] Text from documents counts as "influence from outside"
 - [ ] **Proof:** about 50 questions about a sample collection with known answers; the right document must be named
 
 #### M4.6 Facts about you
@@ -868,18 +868,18 @@ The complete design is in [MEMORY_ARCHITECTURE.md](docs/architecture/MEMORY_ARCH
 It runs after the answer, so that you never wait. Program code decides what is stored, not the AI.
 
 - [ ] Proposals for what is worth remembering
-- [ ] Gate: nothing from switched-off categories, no duplicates, no passwords or keys
-- [ ] Origin and certainty are stored; assumptions wait for your confirmation
-- [ ] A newer fact replaces an older one without deleting it; facts can expire
+- [x] Gate: nothing from switched-off categories, no duplicates, no passwords or keys
+- [x] Origin and certainty are stored; assumptions wait for your confirmation
+- [x] A newer fact replaces an older one without deleting it; facts can expire
 - [ ] **Proof:** example conversations with hidden passwords; not one ends up in the memory
 
 #### M4.7 The memory page
 
-- [ ] See and search everything the AI knows about you
-- [ ] Correct and delete
-- [ ] Export as a file
-- [ ] Pause the remembering, switch off categories
-- [ ] **Proof:** what you delete is never used again
+- [x] See and search everything the AI knows about you
+- [x] Correct and delete
+- [x] Export as a file
+- [x] Pause the remembering, switch off categories
+- [x] **Proof:** what you delete is never used again
 
 #### M4.8 Going on with a task or project
 

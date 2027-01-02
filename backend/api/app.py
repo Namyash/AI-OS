@@ -17,6 +17,7 @@ from backend.api.downloads import downloads_router
 from backend.api.errors import install_error_handlers
 from backend.api.health import health_router
 from backend.api.install import install_router
+from backend.api.memory import memory_router
 from backend.api.models import models_router
 from backend.api.screen_lock import screen_lock_router
 from backend.api.security import BoundaryGuard
@@ -123,6 +124,7 @@ def create_app(
     app.include_router(downloads_router(downloads_helper or SocketHelper(settings.downloads_socket), downloads))
     app.include_router(assistant_router(assistant, talk))
     app.include_router(conversations_router(conversations, talk))
+    app.include_router(memory_router(settings.database_path))
     app.include_router(tasks_router(settings.database_path))
     install_static_ui(app, settings.static_dir)  # answers only what no route claims
     return app

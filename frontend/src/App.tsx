@@ -8,6 +8,7 @@ import { EarlierPage } from './features/conversation/EarlierPage';
 import { InstallWizard } from './features/install/InstallWizard';
 import { LockScreen } from './features/lock/LockScreen';
 import { LockSettingsPage } from './features/lock/LockSettingsPage';
+import { MemoryPage } from './features/memory/MemoryPage';
 import { ModelsPage } from './features/model/ModelsPage';
 import { describeModel } from './features/model/modelStatus';
 import { TasksPage } from './features/tasks/TasksPage';
@@ -35,7 +36,9 @@ export function App({ client }: { client: ApiClient }) {
   const { assistant, refresh, use, stopUsing } = useAssistant(client);
   const conversation = useConversation(client, refresh);
   const screenLock = useScreenLock(client);
-  const [surface, setSurface] = useState<'conversation' | 'earlier' | 'models' | 'lock' | 'tasks'>('conversation');
+  const [surface, setSurface] = useState<'conversation' | 'earlier' | 'models' | 'lock' | 'tasks' | 'memory'>(
+    'conversation',
+  );
 
   const model = describeModel(assistant);
   const toConversation = () => setSurface('conversation');
@@ -60,6 +63,7 @@ export function App({ client }: { client: ApiClient }) {
             onOpenModels={() => setSurface('models')}
             onOpenEarlier={() => setSurface('earlier')}
             onOpenTasks={() => setSurface('tasks')}
+            onOpenMemory={() => setSurface('memory')}
             onOpenLock={() => setSurface('lock')}
             lockEnabled={screenLock.status?.enabled ?? false}
             onLockNow={() => {
@@ -93,6 +97,8 @@ export function App({ client }: { client: ApiClient }) {
         return <LockSettingsPage controls={screenLock} onBack={toConversation} />;
       case 'tasks':
         return <TasksPage client={client} onBack={toConversation} />;
+      case 'memory':
+        return <MemoryPage client={client} onBack={toConversation} />;
     }
   };
 

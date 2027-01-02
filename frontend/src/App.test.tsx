@@ -196,7 +196,7 @@ describe('App shell: conversation and composer', () => {
 
       // Approvals, memory and encryption are not built, and what runs where is not shown. Wording like this may appear once
       // the feature exists and a test exercises it (THREAT_MODEL section 3, PHASE1_PLAN definition of done), not before.
-      const unbuiltGuarantees = /approv|cloud|stored|memory|encrypt|locally|\bsecure|\bsafe\b|\bprivate data/i;
+      const unbuiltGuarantees = /approv|cloud|stored|encrypt|locally|\bsecure|\bsafe\b|\bprivate data/i;
       const visibleText = document.body.textContent ?? '';
 
       expect(visibleText).not.toMatch(unbuiltGuarantees);
@@ -234,7 +234,7 @@ describe('App shell: conversation and composer', () => {
     expect(screen.queryByRole('navigation')).not.toBeInTheDocument();
     expect(screen.queryAllByRole('link')).toHaveLength(0);
     const buttons = screen.getAllByRole('button').map((button) => button.textContent);
-    expect(buttons).toEqual(['Models', 'Send', 'Earlier conversations', 'Tasks', 'Screen lock']);
+    expect(buttons).toEqual(['Models', 'Send', 'Earlier conversations', 'Tasks', 'Memory', 'Screen lock']);
     expect(screen.getAllByRole('textbox')).toHaveLength(1);
   });
 
