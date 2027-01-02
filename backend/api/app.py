@@ -15,6 +15,7 @@ from backend.api.auth import TokenAuthenticator, issue_token, publish_file
 from backend.api.conversations import conversations_router
 from backend.api.downloads import downloads_router
 from backend.api.errors import install_error_handlers
+from backend.api.files import files_router
 from backend.api.health import health_router
 from backend.api.install import install_router
 from backend.api.memory import memory_router
@@ -137,6 +138,7 @@ def create_app(
     app.include_router(memory_router(settings.database_path))
     app.include_router(security_log_router(settings.database_path))
     app.include_router(secrets_and_network_router(settings.database_path, settings.data_dir / "vault.key"))
+    app.include_router(files_router(settings.data_dir / "workspace"))
     app.include_router(tasks_router(settings.database_path))
     install_static_ui(app, settings.static_dir)  # answers only what no route claims
     return app

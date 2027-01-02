@@ -1,0 +1,40 @@
+.hub-page {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  padding: var(--space-4);
+}
+
+.hub-card {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-3);
+  border-radius: var(--radius-control, 0.75rem);
+  border: 1px solid var(--line, rgba(255, 255, 255, 0.2));
+}
+
+.hub-card__title {
+  margin: 0;
+  font-weight: 600;
+}
+
+.hub-card__note {
+  margin: 0;
+  color: var(--ink-muted);
+  font-size: var(--text-small);
+}
+
+.hub-preview {
+  margin: 0;
+  padding: var(--space-3);
+  border-radius: var(--radius-control, 0.75rem);
+  background: var(--surface-input, rgba(255, 255, 255, 0.1));
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-size: var(--text-small);
+  max-height: 20rem;
+  overflow: auto;
+}

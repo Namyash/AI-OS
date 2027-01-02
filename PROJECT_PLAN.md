@@ -18,8 +18,8 @@ Three things to know before reading:
 | What works today? | It starts from its own image, installs itself on an encrypted disk, protects itself, and opens its own interface. You bring in or download an AI model and talk to it, on your own machine. |
 | What does not work yet? | The AI can only talk: it cannot open your files, start programs or remember anything beyond a conversation. Only one real model has been tried so far, a small one, and not in a virtual machine yet. What it says can be wrong. |
 | Phases finished | 1 of 8 (phase 0). Phase 1 lacks only the test in VirtualBox and VMware. |
-| How much is done? | 44 of 68 planned parts are finished, 11 are partly there, 13 are open. By effort that is roughly 52 % (an estimate). |
-| How many tasks? | 175 of 300 boxes are ticked. |
+| How much is done? | 45 of 68 planned parts are finished, 11 are partly there, 12 are open. By effort that is roughly 53 % (an estimate). |
+| How many tasks? | 178 of 300 boxes are ticked. |
 | What comes next? | The rest of phase 2: measure a larger real model, recommend one for each size of memory, and a lock for the screen. Then phase 3, in which the AI does things for you. The test in VirtualBox or VMware is still open; you decided to do it later. |
 
 ## How the boxes work
@@ -300,16 +300,16 @@ No knowledge of Linux, no command line, no account with us or anybody else, no s
 | 3 | AI agent and tool execution | The AI does things for you, safely | **Built & offline-tested** (M3.4 real-model & M3.8 image proofs open) | 8 of 9 | 6 of 8 | 44 of 48 | 1¼ |
 | 4 | Persistent AI memory | It remembers and knows your documents | **Core & projects built** (M4.1, M4.2, M4.7, M4.8 done; M4.3, M4.9 open) | 6 of 9 | 4 of 9 | 27 of 41 | 1 |
 | 5 | Privacy and security, finished | Every protection complete | **M5.5 done; M5.1–M5.4 & M5.8 built** (enforced/image proofs open) | 6 of 9 | 1 of 8 | 23 of 44 | ¾ |
-| 6 | Full AI operating environment | Programs, web, voice, documents | Not started, 2 parts begun | 0 of 9 | 0 of 10 | 1 of 48 | 1¼ |
-| 7 | Release engineering | A download for everybody | Not started, 5 parts begun (CI & license script added) | 0 of 8 | 0 of 8 | 3 of 33 | ½ |
+| 6 | Full AI operating environment | Programs, web, voice, documents | Files page & Settings hub added (M6.7), 2 parts begun | 0 of 9 | 0 of 10 | 3 of 48 | 1¼ |
+| 7 | Release engineering | A download for everybody | CI, license script & backup guide added | 1 of 8 | 0 of 8 | 4 of 33 | ½ |
 
 ### 4.2 How much is done, how much is left
 
-- **In parts:** 44 of 68 planned parts are finished, 11 are partly there, 13 are open.
-- **By effort:** roughly 52 % done, 48 % left. This comes from the sizes in the last column. They are estimates, not measurements, and the
+- **In parts:** 45 of 68 planned parts are finished, 11 are partly there, 12 are open.
+- **By effort:** roughly 53 % done, 47 % left. This comes from the sizes in the last column. They are estimates, not measurements, and the
   later phases are the hardest to estimate.
 - **In steps:** 34 steps are left: one in phase 1, one in phase 2, two in phase 3, five in phase 4, seven in phase 5, the others in phases 6 and 7.
-- **In tasks:** 175 of 300 boxes are ticked.
+- **In tasks:** 178 of 300 boxes are ticked.
 - **No dates.** An honest date is not possible yet. Phases 0 and 1 lie between the first commit on 7 November 2026 and 25 December 2026, with breaks.
   After phase 2 there will be a better basis.
 
@@ -1089,8 +1089,8 @@ Our recipes switch the virtual machine's sound off; you must switch it on for th
 #### M6.7 The complete interface
 
 - [x] New look for all pages that exist today
-- [ ] Page for files
-- [ ] One place for all settings: models, memory, network, security
+- [x] Page for files
+- [x] One place for all settings: models, memory, network, security
 - [ ] System load and notifications
 - [ ] Choice of the keyboard, the language and the time zone, already on the first installation page (until then the times on the pages are those of London in winter)
 - [ ] Test with a screen reader
@@ -1129,7 +1129,7 @@ Our recipes switch the virtual machine's sound off; you must switch it on for th
 | Installation guide | partly | written, for people who know a little; pictures are missing |
 | Updates | open | |
 | Rescue tools | partly | the recovery key exists; no tool that uses it |
-| Guide for backups | open | |
+| Guide for backups | done | written in `docs/installation/BACKUP_GUIDE.md` (M7.6) |
 | Tests before a release | partly | 13 tests of the image run by themselves; no fixed release procedure |
 
 ### Steps
@@ -1176,7 +1176,7 @@ only one system area, so the first box must be decided early (section 5.4).
 
 - [x] First version of the installation guide
 - [ ] For people without technical knowledge, with pictures: install, first steps, permissions, help when something is wrong
-- [ ] Guide for backups
+- [x] Guide for backups
 - [ ] **Proof:** a beginner installs the system with nothing but the handbook
 
 #### M7.7 Licences

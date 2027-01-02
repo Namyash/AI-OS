@@ -34,6 +34,8 @@ jobs:
           backend/tests/agents/
           backend/tests/memory/
           backend/tests/api/test_screen_lock_api.py
+          backend/tests/api/test_security_log_api.py
+          backend/tests/api/test_files_api.py
           -q
 
   frontend:

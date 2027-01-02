@@ -5,6 +5,7 @@ import { StartingView } from './components/StartingView';
 import { StatusBar } from './components/StatusBar';
 import { ConversationView } from './features/conversation/ConversationView';
 import { EarlierPage } from './features/conversation/EarlierPage';
+import { FilesPage } from './features/files/FilesPage';
 import { InstallWizard } from './features/install/InstallWizard';
 import { LockScreen } from './features/lock/LockScreen';
 import { LockSettingsPage } from './features/lock/LockSettingsPage';
@@ -12,6 +13,7 @@ import { MemoryPage } from './features/memory/MemoryPage';
 import { ModelsPage } from './features/model/ModelsPage';
 import { describeModel } from './features/model/modelStatus';
 import { SecurityPage } from './features/security/SecurityPage';
+import { SettingsPage } from './features/settings/SettingsPage';
 import { TasksPage } from './features/tasks/TasksPage';
 import { useAssistant } from './hooks/useAssistant';
 import { useBackendHealth } from './hooks/useBackendHealth';
@@ -38,7 +40,7 @@ export function App({ client }: { client: ApiClient }) {
   const conversation = useConversation(client, refresh);
   const screenLock = useScreenLock(client);
   const [surface, setSurface] = useState<
-    'conversation' | 'earlier' | 'models' | 'lock' | 'tasks' | 'memory' | 'security'
+    'conversation' | 'earlier' | 'models' | 'lock' | 'tasks' | 'memory' | 'security' | 'files' | 'settings'
   >('conversation');
 
   const model = describeModel(assistant);
@@ -66,6 +68,8 @@ export function App({ client }: { client: ApiClient }) {
             onOpenTasks={() => setSurface('tasks')}
             onOpenMemory={() => setSurface('memory')}
             onOpenSecurity={() => setSurface('security')}
+            onOpenFiles={() => setSurface('files')}
+            onOpenSettings={() => setSurface('settings')}
             onOpenLock={() => setSurface('lock')}
             lockEnabled={screenLock.status?.enabled ?? false}
             onLockNow={() => {
@@ -103,6 +107,19 @@ export function App({ client }: { client: ApiClient }) {
         return <MemoryPage client={client} onBack={toConversation} />;
       case 'security':
         return <SecurityPage client={client} onBack={toConversation} />;
+      case 'files':
+        return <FilesPage client={client} onBack={toConversation} />;
+      case 'settings':
+        return (
+          <SettingsPage
+            onOpenModels={() => setSurface('models')}
+            onOpenMemory={() => setSurface('memory')}
+            onOpenSecurity={() => setSurface('security')}
+            onOpenLock={() => setSurface('lock')}
+            onOpenFiles={() => setSurface('files')}
+            onBack={toConversation}
+          />
+        );
     }
   };
 
