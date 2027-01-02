@@ -20,6 +20,7 @@ from backend.api.install import install_router
 from backend.api.memory import memory_router
 from backend.api.models import models_router
 from backend.api.screen_lock import screen_lock_router
+from backend.api.secrets_network import secrets_and_network_router
 from backend.api.security import BoundaryGuard
 from backend.api.security_log import security_log_router
 from backend.api.sessions import SessionStore, session_router
@@ -135,6 +136,7 @@ def create_app(
     app.include_router(conversations_router(conversations, talk))
     app.include_router(memory_router(settings.database_path))
     app.include_router(security_log_router(settings.database_path))
+    app.include_router(secrets_and_network_router(settings.database_path, settings.data_dir / "vault.key"))
     app.include_router(tasks_router(settings.database_path))
     install_static_ui(app, settings.static_dir)  # answers only what no route claims
     return app

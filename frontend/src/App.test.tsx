@@ -234,7 +234,7 @@ describe('App shell: conversation and composer', () => {
     expect(screen.queryByRole('navigation')).not.toBeInTheDocument();
     expect(screen.queryAllByRole('link')).toHaveLength(0);
     const buttons = screen.getAllByRole('button').map((button) => button.textContent);
-    expect(buttons).toEqual(['Models', 'Send', 'Earlier conversations', 'Tasks', 'Memory', 'Screen lock']);
+    expect(buttons).toEqual(['Models', 'Send', 'Earlier conversations', 'Tasks', 'Memory', 'Security', 'Screen lock']);
     expect(screen.getAllByRole('textbox')).toHaveLength(1);
   });
 

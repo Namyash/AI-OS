@@ -17,6 +17,7 @@ interface ConversationViewProps {
   onOpenEarlier: () => void;
   onOpenTasks?: () => void;
   onOpenMemory?: () => void;
+  onOpenSecurity?: () => void;
   onOpenLock?: () => void;
   lockEnabled?: boolean;
   onLockNow?: () => void;
@@ -30,6 +31,7 @@ export function ConversationView({
   onOpenEarlier,
   onOpenTasks,
   onOpenMemory,
+  onOpenSecurity,
   onOpenLock,
   lockEnabled = false,
   onLockNow,
@@ -123,6 +125,11 @@ export function ConversationView({
           {onOpenMemory !== undefined && (
             <button type="button" className="button button--small" onClick={onOpenMemory}>
               Memory
+            </button>
+          )}
+          {onOpenSecurity !== undefined && (
+            <button type="button" className="button button--small" onClick={onOpenSecurity}>
+              Security
             </button>
           )}
           {onOpenLock !== undefined && (

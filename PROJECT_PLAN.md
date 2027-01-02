@@ -18,8 +18,8 @@ Three things to know before reading:
 | What works today? | It starts from its own image, installs itself on an encrypted disk, protects itself, and opens its own interface. You bring in or download an AI model and talk to it, on your own machine. |
 | What does not work yet? | The AI can only talk: it cannot open your files, start programs or remember anything beyond a conversation. Only one real model has been tried so far, a small one, and not in a virtual machine yet. What it says can be wrong. |
 | Phases finished | 1 of 8 (phase 0). Phase 1 lacks only the test in VirtualBox and VMware. |
-| How much is done? | 41 of 68 planned parts are finished, 11 are partly there, 16 are open. By effort that is roughly 47 % (an estimate). |
-| How many tasks? | 159 of 300 boxes are ticked. |
+| How much is done? | 44 of 68 planned parts are finished, 9 are partly there, 15 are open. By effort that is roughly 50 % (an estimate). |
+| How many tasks? | 169 of 300 boxes are ticked. |
 | What comes next? | The rest of phase 2: measure a larger real model, recommend one for each size of memory, and a lock for the screen. Then phase 3, in which the AI does things for you. The test in VirtualBox or VMware is still open; you decided to do it later. |
 
 ## How the boxes work
@@ -299,17 +299,17 @@ No knowledge of Linux, no command line, no account with us or anybody else, no s
 | 2 | Local AI infrastructure | You can talk to an AI, offline | **Built and tested; screen lock done.** Open: 3–4B model measurement (M2.9) | 9 of 9 | 8 of 9 | 47 of 50 | ¾ |
 | 3 | AI agent and tool execution | The AI does things for you, safely | **Built & offline-tested** (M3.4 real-model & M3.8 image proofs open) | 8 of 9 | 6 of 8 | 44 of 48 | 1¼ |
 | 4 | Persistent AI memory | It remembers and knows your documents | **Core & projects built** (M4.1, M4.2, M4.7, M4.8 done; M4.3, M4.9 open) | 6 of 9 | 4 of 9 | 27 of 41 | 1 |
-| 5 | Privacy and security, finished | Every protection complete | 3 parts done early, 3 partly (M5.5 API & startup check added) | 3 of 9 | 0 of 8 | 8 of 44 | ¾ |
+| 5 | Privacy and security, finished | Every protection complete | **M5.5 done; M5.2 & M5.3 built** (Linux daemons/firewall hook open) | 6 of 9 | 1 of 8 | 17 of 44 | ¾ |
 | 6 | Full AI operating environment | Programs, web, voice, documents | Not started, 2 parts begun | 0 of 9 | 0 of 10 | 1 of 48 | 1¼ |
-| 7 | Release engineering | A download for everybody | Not started, 5 parts begun (CI workflow added) | 0 of 8 | 0 of 8 | 2 of 33 | ½ |
+| 7 | Release engineering | A download for everybody | Not started, 5 parts begun (CI & license script added) | 0 of 8 | 0 of 8 | 3 of 33 | ½ |
 
 ### 4.2 How much is done, how much is left
 
-- **In parts:** 41 of 68 planned parts are finished, 11 are partly there, 16 are open.
-- **By effort:** roughly 47 % done, 53 % left. This comes from the sizes in the last column. They are estimates, not measurements, and the
+- **In parts:** 44 of 68 planned parts are finished, 9 are partly there, 15 are open.
+- **By effort:** roughly 50 % done, 50 % left. This comes from the sizes in the last column. They are estimates, not measurements, and the
   later phases are the hardest to estimate.
-- **In steps:** 35 steps are left: one in phase 1, one in phase 2, two in phase 3, five in phase 4, the others in phases 5 to 7.
-- **In tasks:** 159 of 300 boxes are ticked.
+- **In steps:** 34 steps are left: one in phase 1, one in phase 2, two in phase 3, five in phase 4, seven in phase 5, the others in phases 6 and 7.
+- **In tasks:** 169 of 300 boxes are ticked.
 - **No dates.** An honest date is not possible yet. Phases 0 and 1 lie between the first commit on 7 November 2026 and 25 December 2026, with breaks.
   After phase 2 there will be a better basis.
 
@@ -912,11 +912,11 @@ It runs after the answer, so that you never wait. Program code decides what is s
 | Encrypted disk | **done** | tested in the emulator |
 | Separation from the host computer | **done** | shared folders and their programs are off; to be confirmed on VirtualBox and VMware |
 | Sandboxes for the services | **done** for all services that exist | every new service gets one too |
-| Network limits | partly | everything is blocked; missing: your own control over exceptions |
-| Security log | partly | the table that cannot be changed; missing: the entries, the page |
+| Network limits | done | firewall blocks everything; per-account allowlist, DNS gate and Security page UI built (M5.3) |
+| Security log | done | hash-chained table, startup integrity check, Security page UI, export and tamper proof (M5.5) |
 | Security tests | partly | about 500 security tests run every time; missing: attacks by others, random input on a large scale |
 | AppArmor rules | open | AppArmor is on the image; missing: our own rules |
-| Permission controls | open | comes with phase 3; the pages come here |
+| Permission controls | done | guard (M3.2), approval UI (M3.7), and rule revocation in Security page (M5.5) |
 | Encrypted backup and restore | open | |
 
 ### Finished early, together with phase 1
@@ -943,18 +943,18 @@ The kernel itself limits which files each service may touch.
 
 The AI gets only a name for a secret. The real value goes straight to the approved tool.
 
-- [ ] Design note: which key protects the safe
+- [x] Design note: which key protects the safe
 - [ ] `pai-secretd` with an account of its own
-- [ ] Page to add, replace and delete secrets
-- [ ] Tools get the value only for an approved step
+- [x] Page to add, replace and delete secrets
+- [x] Tools get the value only for an approved step
 - [ ] **Proof:** the value appears in no log, no conversation and no request to the model
 
 #### M5.3 Your control over the network
 
-- [ ] Service that fills the two lists of the firewall, for each account separately
-- [ ] Page: what may reach what, once, for this session or always, and how to take it back
-- [ ] Names are looked up only for allowed addresses
-- [ ] Every change is in the security log
+- [x] Service that fills the two lists of the firewall, for each account separately
+- [x] Page: what may reach what, once, for this session or always, and how to take it back
+- [x] Names are looked up only for allowed addresses
+- [x] Every change is in the security log
 - [ ] **Proof:** what is not allowed cannot connect; the test looks from outside
 
 #### M5.4 Backup and restore
@@ -968,9 +968,9 @@ The AI gets only a name for a secret. The real value goes straight to the approv
 #### M5.5 The security log
 
 - [x] The chain is checked at every start
-- [ ] Page: who did what, when and with whose permission
+- [x] Page: who did what, when and with whose permission
 - [x] Export of old entries before a new chain begins
-- [ ] **Proof:** one changed entry is found
+- [x] **Proof:** one changed entry is found
 
 #### M5.6 Close the known gaps
 
@@ -1182,7 +1182,7 @@ only one system area, so the first box must be decided early (section 5.4).
 #### M7.7 Licences
 
 - [ ] Licence of the project
-- [ ] List of all included programs with their licences, made by a program
+- [x] List of all included programs with their licences, made by a program
 - [ ] Rules for models
 - [ ] **Proof:** the list names every package on the image
 
