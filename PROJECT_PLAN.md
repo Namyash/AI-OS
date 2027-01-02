@@ -19,7 +19,7 @@ Three things to know before reading:
 | What does not work yet? | The AI can only talk: it cannot open your files, start programs or remember anything beyond a conversation. Only one real model has been tried so far, a small one, and not in a virtual machine yet. What it says can be wrong. |
 | Phases finished | 1 of 8 (phase 0). Phase 1 lacks only the test in VirtualBox and VMware. |
 | How much is done? | 46 of 68 planned parts are finished, 12 are partly there, 10 are open. By effort that is roughly 56 % (an estimate). |
-| How many tasks? | 189 of 300 boxes are ticked. |
+| How many tasks? | 190 of 300 boxes are ticked. |
 | What comes next? | The rest of phase 2: measure a larger real model, recommend one for each size of memory, and a lock for the screen. Then phase 3, in which the AI does things for you. The test in VirtualBox or VMware is still open; you decided to do it later. |
 
 ## How the boxes work
@@ -301,7 +301,7 @@ No knowledge of Linux, no command line, no account with us or anybody else, no s
 | 4 | Persistent AI memory | It remembers and knows your documents | **Core & projects built** (M4.1, M4.2, M4.7, M4.8 done; M4.3, M4.9 open) | 6 of 9 | 4 of 9 | 27 of 41 | 1 |
 | 5 | Privacy and security, finished | Every protection complete | **M5.5 done; M5.1–M5.4 & M5.8 built** (enforced/image proofs open) | 6 of 9 | 1 of 8 | 23 of 44 | ¾ |
 | 6 | Full AI operating environment | Programs, web, voice, documents | M6.2–M6.4, M6.6–M6.8 core built | 1 of 9 | 1 of 10 | 14 of 48 | 1¼ |
-| 7 | Release engineering | A download for everybody | CI, license script & backup guide added | 1 of 8 | 0 of 8 | 4 of 33 | ½ |
+| 7 | Release engineering | A download for everybody | CI, MIT license, license script & backup guide added | 1 of 8 | 0 of 8 | 5 of 33 | ½ |
 
 ### 4.2 How much is done, how much is left
 
@@ -309,7 +309,7 @@ No knowledge of Linux, no command line, no account with us or anybody else, no s
 - **By effort:** roughly 56 % done, 44 % left. This comes from the sizes in the last column. They are estimates, not measurements, and the
   later phases are the hardest to estimate.
 - **In steps:** 33 steps are left: one in phase 1, one in phase 2, two in phase 3, five in phase 4, seven in phase 5, nine in phase 6, eight in phase 7.
-- **In tasks:** 189 of 300 boxes are ticked.
+- **In tasks:** 190 of 300 boxes are ticked.
 - **No dates.** An honest date is not possible yet. Phases 0 and 1 lie between the first commit on 7 November 2026 and 25 December 2026, with breaks.
   After phase 2 there will be a better basis.
 
@@ -381,7 +381,7 @@ Nothing is hidden: the complete list of security gaps is in [SECURITY.md](docs/s
 | A failed installation leaves the disk half written | stays; the page says so |
 | **Only the US keyboard layout and only English** | phase 6, step M6.7; earlier if you want it |
 | **An update that goes wrong cannot be rolled back** with today's disk layout | decide early (section 5.4), built in phase 7 |
-| **The project has no licence**, so nobody else may legally use it | decide now (section 5.4) |
+| **The project has no licence**, so nobody else may legally use it | closed: MIT License added (`LICENSE`, M7.7) |
 | **No automatic checks on GitHub**: tests run only when somebody starts them | phase 7, step M7.2; planned as one of the next steps |
 | **The passphrase cannot be changed** in the interface after the installation | phase 7, step M7.5 |
 
@@ -438,8 +438,7 @@ A box is ticked when you have decided.
 
 - [x] **Do the VirtualBox/VMware test before phase 2?** Decided on 25 December 2026: later. Phase 2 began before it, which sets aside the project's own rule; until the
   test is done, nobody knows whether the foundation holds there.
-- [ ] **Which licence does the project get?** Needed before anybody else uses it. First decide whether it stays private or becomes open source; then take a
-  standard licence, not a text of our own.
+- [x] **Which licence does the project get?** Decided on 2 January 2027: **MIT License** (`LICENSE`).
 - [x] **Which model licences are acceptable?** Decided on 26 December 2026: any model may be downloaded. The page shows its licence before the download, and what it allows is
   for you to judge.
 - [x] **Lock the screen after a pause?** Decided on 2 January 2027: yes, with a short numeric PIN (4–12 digits). The disk passphrase stays for boot.
@@ -1181,7 +1180,7 @@ only one system area, so the first box must be decided early (section 5.4).
 
 #### M7.7 Licences
 
-- [ ] Licence of the project
+- [x] Licence of the project
 - [x] List of all included programs with their licences, made by a program
 - [ ] Rules for models
 - [ ] **Proof:** the list names every package on the image
