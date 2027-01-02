@@ -1,10 +1,10 @@
 # Development Status
 
-Last updated: 2026-12-27 (Phase 2: a first real model has run, and what it showed is corrected). Read this first when resuming; the whole picture (goal, all phases, how each step is built) is in [PROJECT_PLAN.md](PROJECT_PLAN.md). The history on `main` is `Initial commit of Private AI OS` (not made by the assistant), `Phase 1: kiosk session handoff and encrypted LUKS2 installer (M1.2-M1.5)`, `Add the install wizard (M1.5b), driven end to end through the real kiosk`, `Fix the bugs found by the full review of Phase 1, each with a test`, `Give the interface its new look, sea glass` and `Phase 2: bring in or download an AI model and talk to it (M2.1-M2.7)`, besides two notes about commits. `git status -sb` says how much of it is on `origin/main`.
+Last updated: 2026-12-29 (Phase 2: every model is tried once, an answer can be forced into a form, and services start two to three times faster). Read this first when resuming; the whole picture (goal, all phases, how each step is built) is in [PROJECT_PLAN.md](PROJECT_PLAN.md). The history on `main` is `Initial commit of Private AI OS` (not made by the assistant), `Phase 1: kiosk session handoff and encrypted LUKS2 installer (M1.2-M1.5)`, `Add the install wizard (M1.5b), driven end to end through the real kiosk`, `Fix the bugs found by the full review of Phase 1, each with a test`, `Give the interface its new look, sea glass` and `Phase 2: bring in or download an AI model and talk to it (M2.1-M2.7)`, besides two notes about commits. `git status -sb` says how much of it is on `origin/main`.
 
 ## Where we are
 
-Phase 0 is complete. Phase 1 (bootable Linux foundation) is **in progress: M1.1 to M1.5b are done and verified under QEMU, including the install wizard driven end to end through the real kiosk; the only open item is the recorded manual run on VMware and VirtualBox (M1.6), which needs a person with those hypervisors.** The owner decided on 2026-12-25 to do that run later and to go on. **Phase 2 (local AI): a person can bring in or download any AI model and talk to it. M2.1 to M2.5 and M2.7 are done and verified under QEMU, M2.6 and M2.9 in parts.** Still open there: what each model is able to do and turning texts into numbers (M2.6), the lock of the screen (M2.8), and a real model with 3 or 4 billion weights in a virtual machine (M2.9; a small one has run in a container).
+Phase 0 is complete. Phase 1 (bootable Linux foundation) is **in progress: M1.1 to M1.5b are done and verified under QEMU, including the install wizard driven end to end through the real kiosk; the only open item is the recorded manual run on VMware and VirtualBox (M1.6), which needs a person with those hypervisors.** The owner decided on 2026-12-25 to do that run later and to go on. **Phase 2 (local AI): a person can bring in or download any AI model and talk to it. M2.1 to M2.7 are done and verified under QEMU, M2.9 in parts.** Still open there: the lock of the screen (M2.8), and a real model with 3 or 4 billion weights in a virtual machine (M2.9; a small one has run in a container).
 
 | Milestone | State | Evidence |
 |---|---|---|
@@ -21,8 +21,39 @@ Phase 0 is complete. Phase 1 (bootable Linux foundation) is **in progress: M1.1 
 | **M2.3 the model store, and a model as a file** | **Done in QEMU: driven by keystrokes on the installed system** | A good model comes in from a disc; a damaged one, a wrong one and one that is too large do not: see below |
 | **M2.4 downloading any model from huggingface.co** | **Done; the image was not connected to the real internet** | The whole way in real services with a made-up internet; the real huggingface.co answers our program; the gate on the image: see below |
 | **M2.5 loading and switching, M2.7 the conversation** | **Done in QEMU: driven by keystrokes on the installed system** | Question, answer, restart, answer again, the earlier conversation is there: see below |
-| M2.6 any model behind one interface, M2.9 the proof of the phase | In parts | The interface, the stand-in and the tests without a network are there; a first small real model has run: see below |
+| **M2.6 any model behind one interface, and what it is able to do** | **Done** | The stand-in, the toy and two real models pass the same tests; every model is tried once; an answer can be forced into a form with the rules of 82 published models: see below |
+| M2.9 the proof of the phase | In parts | The tests without a network are there; a first small real model has run: see below |
 | M1.6 VMware / VirtualBox runs | **Kit ready; the run needs a human with those hypervisors** | `docs/installation/HYPERVISORS.md` (recipes, results table), `scripts/vm/make_vmx.py` (tested) |
+
+## Phase 2, step M2.6: what a model is able to do (2026-12-29)
+
+Design, measurements and reasons: `docs/architecture/LOCAL_AI_DESIGN.md`, "What a model is able to do". The code: `backend/llm/tasks.py`, `trial.py`, `turn.py`; `model_runtime/adapters/llama_cpp.py`; `model_runtime/manager/purpose.py`.
+
+- **Every model is tried once**, with five small made-up tasks, right after it was loaded for the first time and behind the back of the person, whose own question goes first. Llama 3.2 1B understood 4 of 5, with 2.7 s for each. The page
+  "Models" shows it, and phase 3 needs it.
+- **An answer can be forced into a form** (`ModelProvider.answer(..., form=...)`), in one way for every model. The engine's usual way fails with 23 of 82 published models, mostly without a word.
+- **A model one cannot talk to says so**, before it is brought in and on the page. Until now no answer came, and nobody said why.
+- **Numbers for the meaning of a text** (`ModelProvider.embed`) work in our service with a real model, all-MiniLM-L6-v2 (25 MB, downloaded with the owner's yes, in `dist/models`): five of five sentences were nearer to one with the same meaning
+  than to one with the same word. No process for it runs on the image yet; that is step M4.3.
+- **Found on the way, and corrected:** a text that somebody pastes could speak in the name of the system, because the engine finds the signs of the model inside a message as well. The engine's own option against that breaks the signs of
+  some models, so the adapter does it.
+- **Nearly made worse, and noticed by a test with every kind of model:** with the engine's option for numbers (`--embeddings`) two of 156 kinds of models can no longer be loaded. It is not on the image. `fit.sh` now loads every kind with
+  exactly the options of the image.
+- **The first image failed two of its tests, and that showed two older faults.** The computer was busy and slow that day, and the page "Models" said that the model store does not answer. (1) No Python file on the image was compiled: live-build
+  deletes what is compiled, our services may not write to the system, and so everything was compiled again at every start, on every computer. Now that happens once, while the image is built; the backend is ready to answer after 3.4 s instead of 7.5 s,
+  the store after 0.4 s instead of 1.4 s (in a container, side by side). (2) The backend gave a helper 15 s for its first answer, although it starts only then. Now 90 s. In the emulator the store's first answer took 25 to 87 s before; it is now there after
+  7.8 s, and after 6.3 s on an imitated processor of 2006.
+- **The second image failed in the installation through the wizard, and that was a fault of the installer.** At the end the finished drive is released. By then everything has been written, but the kernel still has to clear its memory of every
+  copied file, and nothing can interrupt it in that. On the busy computer this took 102 s; 60 were allowed, so a complete installation was reported as failed. Now it is half an hour. Two more limits had come near, removing the live
+  packages and building the start-up image, and are an hour now. A test keeps every limit at five times the longest time ever seen (`installer/tests/test_timeouts.py`). On a real computer the release takes a second or a few.
+- **Why the emulated computer was so slow:** the program with which the test reads its screen used 3.5 processors, all the time. With one thread it needs a third to an eleventh of the processor time for the same text. That makes the tests of the image quicker, too.
+- **Verified:** offline run 5,668 passed, 0 failed (Python 4,849, interface 819); 491 checks in the real services (129 of the engine, 93 of the store, 60 of loading, talking and forms, 209 of the download); 112 deliberate mistakes in the new
+  code, all noticed (one only after its test had been made better). A new image (647 MB; all 146 files of ours on it are the same as in the source tree): all 14 tests of the finished image passed under QEMU, with a question that is typed right after the model was loaded, and with the toy model tried by the backend in its real service;
+  self-check 19/19 on the image and 21/21 on the installed system.
+- **Not verified:** a real model that thinks before it answers; a real model on the image; a real, slow disc drive.
+
+Good to know for the next steps: a form needs a limit for every text, list and number in it, and whatever decides about the rest has to be required. Numbers for the meaning of a text need an engine of their own beside the one people
+talk to, started with `--embeddings` and larger pieces (`--ubatch-size`), because most of these models take no more tokens at once than one piece has.
 
 ## Phase 2, step M2.9, begun: a first real model (2026-12-27)
 

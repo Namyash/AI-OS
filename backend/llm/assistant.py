@@ -30,7 +30,8 @@ MOST_CRASHES = 3
 LOADING_SECONDS = 1800.0
 LOOK_AGAIN_SECONDS = 0.5
 STARTING_SECONDS = 120.0  # how long the engine may take to start with the machine
-NOT_LOADED = "It could not be loaded. It may be damaged, or there was not enough memory for it."
+# The engine says only that it did not work. New kinds of models appear all the time, and it knows those of its own day.
+NOT_LOADED = "It could not be loaded. It may be too new for this system, damaged, or too large for the free memory."
 
 _GONE = Condition("gone")
 
@@ -53,9 +54,16 @@ class InUse:
 
 class Assistant:
     def __init__(
-        self, engine: ModelProvider, library: Library, database: Path, pause: Callable[[float], None] = time.sleep
+        self,
+        engine: ModelProvider,
+        library: Library,
+        database: Path,
+        when_ready: Callable[[InUse], None] = lambda _model: None,
+        pause: Callable[[float], None] = time.sleep,
     ) -> None:
+        """``when_ready`` is called whenever a model has been loaded. It may take as long as it likes."""
         self._engine, self._library, self._database, self._pause = engine, library, database, pause
+        self._when_ready = when_ready
         self._lock = threading.Lock()
         self._now = InUse()
         self._wish = 0  # goes up with everything the person wants: whoever works on an older wish stops
@@ -167,8 +175,11 @@ class Assistant:
             logger.exception("loading a model failed unexpectedly")
             end = replace(wanted, state="failed", message="Something went wrong while it was being loaded.")
         with self._lock:
-            if wish == self._wish:
-                self._now = end
+            if wish != self._wish:
+                return
+            self._now = end
+        if end.state == "ready":
+            self._when_ready(end)
 
     def _bring_up(self, wish: int, wanted: str) -> Condition | None:
         """Have the engine load it, once it has got rid of any other. None when somebody wants something else by now."""

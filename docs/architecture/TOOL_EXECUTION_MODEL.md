@@ -50,13 +50,15 @@ memories derived from them, model-generated text echoing them). A turn with any 
 - Policy text is never placed in the model's control and cannot be changed by model output.
 - Instructions found in untrusted content are data: the system prompt states this, but enforcement does not rely on the model obeying it.
 
-## 5. Structured output / tool-call compatibility layer
+## 5. Structured output, one way for every model
 
-Capabilities are probed per model and stored in `models.capabilities_json`. Strategy order:
-1. Native tool calls via the model's chat template (when the probe round-trips a test call correctly).
-2. Grammar-constrained JSON (llama.cpp GBNF / JSON-schema) generated from the tool registry.
-3. Prompted JSON with strict validation, a bounded repair loop (default 2 retries), then fail closed.
-The orchestrator only sees a validated `Plan`, independent of strategy.
+Decided and built in M2.6 (measurements: [LOCAL_AI_DESIGN](LOCAL_AI_DESIGN.md), "What a model is able to do"). The first design had three strategies in order, native tool calls first. One is
+enough: `ModelProvider.answer(..., form=<JSON schema>)` renders the conversation with the model's own chat template and constrains what follows to the schema (llama.cpp turns it into a grammar). It
+held for all 82 published chat templates that were tried, where the usual `response_format` held for 59, and a small model did not do worse with it than with native tool calls (6 of 8 against 4 of 8 tasks).
+1. The schema comes from the tool registry (Pydantic). Every string, list and number in it has an upper bound, and discriminators are required: otherwise a small model writes without end, or leaves them out.
+2. The answer is validated all the same, because it can be cut off, and because a valid form says nothing about a sensible content. Invalid: a bounded repair loop (default 2 retries), then fail closed.
+3. Each model is probed once with five made-up tasks; how it did is stored in `model_configs.capabilities_json` (`backend/llm/tasks.py`). The orchestrator can refuse a model that understood too little.
+The orchestrator only sees a validated `Plan`.
 
 ## 6. Recovery and interruption
 

@@ -10,7 +10,7 @@ import pytest
 
 from model_runtime.manager import __main__ as command
 from model_runtime.manager.machine import Machine, MachineError
-from model_runtime.tests.toy_model import toy_model
+from model_runtime.tests.toy_model import GIVES_NUMBERS, toy_model
 
 GIB = 1024**3
 
@@ -32,6 +32,15 @@ def test_it_says_whether_the_model_fits_and_what_the_computer_has(toy: str, caps
     first, second = capsys.readouterr().out.splitlines()
     assert first.startswith("toy fits: it needs 0.1 GiB of memory, and 5.0 GiB are free.")
     assert second == "This computer: 8.0 GiB of memory, 4 processors, graphics: VMware (not used)."
+
+
+def test_how_long_a_conversation_may_be_is_not_said_of_a_model_that_does_not_talk(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    (tmp_path / "numbers.gguf").write_bytes(toy_model(more=GIVES_NUMBERS))
+    assert command.main([str(tmp_path / "numbers.gguf")]) == 0
+    first, second = capsys.readouterr().out.splitlines()
+    assert first.startswith("This model does not talk.") and second.startswith("This computer:")
 
 
 def test_an_old_processor_is_mentioned_because_answers_take_long_there() -> None:

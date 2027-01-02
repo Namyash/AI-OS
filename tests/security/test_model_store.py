@@ -14,6 +14,7 @@ from typing import Any
 import pytest
 
 from helper_service.protocol import Dispatcher
+from model_runtime.store import disc, drives
 from model_runtime.store import service as store
 from model_runtime.store.importer import Importer
 from model_runtime.tests.store_support import TOY, Computer, wait_for
@@ -30,6 +31,9 @@ FOLDERS = (REPO / "os" / "llm" / "rootfs" / "usr" / "lib" / "tmpfiles.d" / "pai-
     encoding="utf-8"
 )
 HOOK = (REPO / "os" / "llm" / "hooks" / "0500-enable-pai-llm.hook.chroot").read_text(encoding="utf-8")
+
+# Seconds until a service that starts with the first question answers it, on a computer as slow as an emulated one.
+SLOW_START = 40
 
 
 def lines(text: str) -> list[list[str]]:
@@ -65,6 +69,14 @@ def test_the_store_starts_with_the_first_request_and_is_not_restarted() -> None:
     assert "Install" not in SERVICE
     enabled = next(line for line in HOOK.splitlines() if line.startswith("systemctl enable")).split()
     assert "pai-models.socket" in enabled and "pai-models.service" not in enabled
+
+
+def test_an_answer_about_a_slow_disc_comes_before_the_backend_gives_up() -> None:
+    from backend.core.helper import DEFAULT_TIMEOUT_SECONDS
+
+    spin_up = 30  # what Linux gives a drive for one command (SR_TIMEOUT)
+    looking = disc.PATIENCE + drives.PATIENCE
+    assert SLOW_START + spin_up + looking + 10 <= DEFAULT_TIMEOUT_SECONDS, "10: for the last file it looks at"
 
 
 def test_the_store_has_three_rights_and_no_others() -> None:

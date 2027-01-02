@@ -9,21 +9,24 @@ apart.
 from __future__ import annotations
 
 import contextlib
+import json
 import logging
 import os
 import sqlite3
 import threading
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from pathlib import Path
 
 from backend.core.ids import new_id
 from backend.database import migrate
+from backend.llm.tasks import EDITION, Tried
 from model_runtime.manager.checksum_list import LIST, read_list
 from model_runtime.manager.fit import judge
 from model_runtime.manager.machine import Machine, MachineError, read_machine
 from model_runtime.manager.model_build import ModelBuild
 from model_runtime.manager.model_file import ModelFileError, read_head
+from model_runtime.manager.purpose import why_it_cannot_talk
 
 ENDING = ".gguf"
 
@@ -35,11 +38,12 @@ class LocalModel:
     file: str  # its name in the folder: what the store, the engine and this list call it
     name: str  # what it calls itself
     size_bytes: int
-    context_length: int | None  # tokens: the longest conversation it was made for
+    context_length: int | None  # tokens: the longest conversation it was made for; None when one cannot talk to it
     sha256: str | None
     added_at: int  # milliseconds
     fit: str | None  # whether it fits into the memory now; None when that cannot be said
-    message: str  # the same for a person, or what is wrong with it
+    message: str  # the same for a person, or why one cannot talk to it
+    tried: Tried  # how it did with the tasks that every model gets once
 
 
 @dataclass(frozen=True, slots=True)
@@ -49,8 +53,8 @@ class _File:
     size: int
     changed: int  # nanoseconds
     name: str
-    build: ModelBuild | None  # None when it is not a model that can be used; ``problem`` says why
-    problem: str
+    build: ModelBuild | None  # None when it is not a model that can be loaded; ``problem`` says why
+    problem: str  # why one cannot talk to it; empty when one can
     passing: bool  # whether the problem may be gone the next time somebody looks
 
     @property
@@ -76,11 +80,31 @@ class Library:
             found = []
             for name, file in self._files.items():
                 fit, message = self._judge(file)
-                length = file.build.context if file.build else None
-                found.append(
-                    LocalModel(name, file.name, file.size, length, kept.get(name), file.added_at, fit, message)
-                )
+                length = file.build.context if file.build and not file.problem else None
+                sha256, tried = kept.get(name, (None, Tried()))
+                found.append(LocalModel(name, file.name, file.size, length, sha256, file.added_at, fit, message, tried))
             return found
+
+    def tried(self, name: str) -> Tried:
+        """How this model has done so far."""
+        connection = migrate.connect(self._database, create=False)
+        try:
+            row = connection.execute(
+                "SELECT capabilities_json FROM model_configs WHERE runtime = 'llama.cpp' AND source = ?", (name,)
+            ).fetchone()
+        finally:
+            connection.close()
+        return _read_tried(row[0]) if row else Tried()
+
+    def remember_tried(self, name: str, tried: Tried) -> None:
+        connection = migrate.connect(self._database, create=False)
+        try:
+            connection.execute(
+                "UPDATE model_configs SET capabilities_json = ? WHERE runtime = 'llama.cpp' AND source = ?",
+                (json.dumps({"tasks": {"edition": EDITION, **asdict(tried)}}), name),
+            )
+        finally:
+            connection.close()
 
     def _look(self) -> dict[str, _File]:
         files = {}
@@ -107,7 +131,7 @@ class Library:
             return {}
 
     def _judge(self, file: _File) -> tuple[str | None, str]:
-        if file.build is None:
+        if file.build is None or file.problem:
             return None, file.problem
         try:
             answer = judge(file.build, self._machine())
@@ -119,29 +143,30 @@ class Library:
         return answer.fit.value, answer.in_words("This model")
 
     # ------------------------------------------------------------------------------------------------- the database
-    def _bring_in_step(self) -> dict[str, str | None]:
-        """Remember what is new, forget what is gone, and return the checksums that are known, by file."""
+    def _bring_in_step(self) -> dict[str, tuple[str | None, Tried]]:
+        """Remember what is new, forget what is gone, and return what is known of each file: its checksum, and how the
+        model did when it was tried."""
         checksums = self._checksums()
         connection = migrate.connect(self._database, create=False)
         try:
             connection.execute("BEGIN IMMEDIATE")
-            kept: dict[str, str | None] = {}
-            for name, added_at, sha256 in connection.execute(
-                "SELECT source, created_at, sha256 FROM model_configs WHERE runtime = 'llama.cpp'"
+            kept: dict[str, tuple[str | None, Tried]] = {}
+            for name, added_at, sha256, abilities in connection.execute(
+                "SELECT source, created_at, sha256, capabilities_json FROM model_configs WHERE runtime = 'llama.cpp'"
             ).fetchall():
                 file = self._files.get(name)
                 if file is not None and file.added_at == added_at:
-                    kept[name] = sha256
+                    kept[name] = sha256, _read_tried(abilities)
                 else:  # it is gone, or another one has come under its name
                     _forget(connection, name)
             for name, file in self._files.items():
                 said = checksums.get(name)
                 if file.build is not None and name not in kept:
                     _remember(connection, name, file, file.build.context, said)
-                    kept[name] = said
-                elif name in kept and kept[name] is None and said is not None:
+                    kept[name] = said, Tried()
+                elif name in kept and kept[name][0] is None and said is not None:
                     _add_checksum(connection, name, said)
-                    kept[name] = said
+                    kept[name] = said, kept[name][1]
             connection.execute("COMMIT")
             return kept
         finally:  # what was not committed is undone with this
@@ -165,12 +190,20 @@ def _add_checksum(connection: sqlite3.Connection, name: str, sha256: str) -> Non
     connection.execute("UPDATE model_configs SET sha256 = ? WHERE runtime = 'llama.cpp' AND source = ?", (sha256, name))
 
 
+def _read_tried(abilities: str) -> Tried:
+    """What was stored about other tasks says nothing about these."""
+    tasks = json.loads(abilities).get("tasks") or {}
+    if tasks.get("edition") != EDITION:
+        return Tried()
+    return Tried(tasks["asked"], tasks["kept"], tasks["right"])
+
+
 def _read(path: Path, facts: os.stat_result) -> _File:
     name, build, problem, passing = path.name.removesuffix(ENDING), None, "", False
     try:
         with path.open("rb") as file:
             head = read_head(file)
-        build, name = ModelBuild.of(head), head.title or name
+        build, name, problem = ModelBuild.of(head), head.title or name, why_it_cannot_talk(head)
     except ModelFileError as error:
         problem = str(error)
     except FileNotFoundError:

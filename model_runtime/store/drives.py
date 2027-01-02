@@ -18,13 +18,14 @@ from model_runtime.manager.fit import GIB, judge
 from model_runtime.manager.machine import Machine, MachineError, read_machine
 from model_runtime.manager.model_build import ModelBuild
 from model_runtime.manager.model_file import ModelFileError, read_head
+from model_runtime.manager.purpose import why_it_cannot_talk
 from model_runtime.store.disc import Disc, DiscError, DiscFile, printable
 from model_runtime.store.folder import ENDING, Folder, name_for
 from model_runtime.store.waiting import Waiting
 
 DRIVE = re.compile(r"sr\d{1,3}")
 # So many models of a disc are shown. Looking at one takes a moment, on a slow drive some seconds, and somebody waits
-# for the list: after so many seconds no further one is looked at. (The backend gives up after 15.)
+# for the list: after so many seconds no further one is looked at.
 MAX_MODELS = 30
 PATIENCE = 6.0
 
@@ -43,7 +44,7 @@ class Candidate:
     name: str  # as the model calls itself
     checksum: bool  # whether the disc says what the checksum has to be
     reason: str | None  # why it cannot be brought in, for programs; None when it can
-    message: str  # why not, or whether it fits into the memory, for a person
+    message: str  # why not, or that one cannot talk to it, or whether it fits into the memory, for a person
     fit: str | None = None
 
 
@@ -109,7 +110,8 @@ class Drives:
             build = ModelBuild.of(head)
         except (ModelFileError, DiscError) as error:
             return replace(found, reason=error.reason, message=str(error))
-        fit, message = self._judge(build)
+        silent = why_it_cannot_talk(head)
+        fit, message = (None, silent) if silent else self._judge(build)
         found = replace(found, name=head.title or called, message=message, fit=fit)
         if self._folder.has(name_for(file.path)):
             return replace(found, reason="already-there", message="A model with this file name is here already.")

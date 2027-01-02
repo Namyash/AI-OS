@@ -124,7 +124,7 @@ def verify_luks(ctx: InstallContext) -> str:
 
 def _close_mapping(ctx: InstallContext) -> None:
     if ctx.host.exists(ctx.mapper_path):
-        ctx.cmd.run(["cryptsetup", "close", MAPPING_NAME], timeout=timeouts.QUICK)
+        ctx.cmd.run(["cryptsetup", "close", MAPPING_NAME], timeout=timeouts.RELEASE)
 
 
 def open_luks(ctx: InstallContext) -> str:

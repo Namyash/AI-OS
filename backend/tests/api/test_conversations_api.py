@@ -71,6 +71,26 @@ def events(raw: str) -> list[tuple[str, dict[str, Any]]]:
     return found
 
 
+def test_a_model_that_was_loaded_is_tried_and_the_page_hears_how_it_did(client: TestClient) -> None:
+    def tasks() -> object:
+        (toy,) = client.get("/v1/models").json()["models"]
+        return toy["tasks"]
+
+    assert tasks() is None
+    use_the_toy(client)
+    wait_for(lambda: tasks() is not None, "the end of the trial")
+    # The script fills in the simplest thing that has the form: nothing is to be done.
+    assert tasks() == {"asked": 5, "kept": 5, "right": 1}
+
+
+def test_whatever_the_person_wants_ends_the_trial_of_a_model(client: TestClient, engine: ScriptedEngine) -> None:
+    engine.speaks.clear()
+    use_the_toy(client)
+    wait_for(lambda: len(engine.writings) == 1, "the first task")
+    assert client.delete("/v1/assistant").json() == NOTHING
+    assert engine.writings[0].stopped.is_set() and len(engine.writings) == 1
+
+
 def say(client: TestClient, content: str, conversation: str | None = None) -> list[tuple[str, dict[str, Any]]]:
     response = client.post("/v1/messages", json={"conversation_id": conversation, "content": content})
     assert response.status_code == 200, response.json()
@@ -255,7 +275,7 @@ def test_a_page_that_goes_away_ends_the_answer(served: tuple[int, dict[str, str]
     stream, conversation = begin_a_story(port, headers)
     began = time.monotonic()
     stream.close()
-    wait_for(app.state.engine.writings[0].stopped.is_set, "the end of the answer")
+    wait_for(app.state.engine.writings[-1].stopped.is_set, "the end of the answer")
     assert time.monotonic() - began < 10
     wait_for(
         lambda: len(json.load(ask(port, headers, "GET", f"/v1/conversations/{conversation}"))["messages"]) == 2,

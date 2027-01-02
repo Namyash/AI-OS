@@ -2,10 +2,11 @@ import { describe, expect, it } from 'vitest';
 import { ApiError } from '../../services/api-error';
 import { FileChangedError } from '../../services/downloads';
 import { repository } from '../../test/downloads-fakes';
-import { COPYING, SUM } from '../../test/models-fakes';
+import { COPYING, model, SUM } from '../../test/models-fakes';
 import {
   describeEnd,
   describeLicence,
+  describeModel,
   describeRefusal,
   describeRepository,
   describeUse,
@@ -31,6 +32,14 @@ describe('the words about models', () => {
     expect(joinFacts('a.gguf', '2.0 GiB', 'here since 26 December 2026')).toBe(
       'a.gguf, 2.0\u00a0GiB, here\u00a0since\u00a026\u00a0December\u00a02026',
     );
+  });
+
+  it('say of a model how it did, once it was tried', () => {
+    const words = (facts: string) => facts.replaceAll('\u00a0', ' ');
+    const facts = 'llama.gguf, 2.0 GiB, here since 26 December 2026';
+    expect(words(describeModel(model()))).toBe(facts);
+    const tasks = { asked: 5, kept: 4, right: 3 };
+    expect(words(describeModel(model({ tasks })))).toBe(`${facts}, understood 3 of 5 test tasks`);
   });
 
   it('say how it stands with the model in use, and why it cannot be deleted', () => {

@@ -13,10 +13,11 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Literal
 
-from backend.core.errors import AssistantBusy, AssistantNotReady, MessageRefused
+from backend.core.errors import AssistantNotReady, MessageRefused
 from backend.core.ids import new_id
 from backend.llm.assistant import Assistant, InUse
 from backend.llm.provider import ModelProvider, Writing
+from backend.llm.turn import Turn
 from backend.memory.conversations import Conversation, Conversations, Message, State
 from model_runtime.adapters.llama_cpp import EngineError
 from model_runtime.manager.fit import words_in
@@ -75,9 +76,9 @@ class Answer:
 
 
 class Talk:
-    def __init__(self, engine: ModelProvider, assistant: Assistant, conversations: Conversations) -> None:
+    def __init__(self, engine: ModelProvider, assistant: Assistant, conversations: Conversations, turn: Turn) -> None:
         self._engine, self._assistant, self._conversations = engine, assistant, conversations
-        self._turn = threading.Lock()  # held while an answer is written
+        self._turn = turn  # taken while an answer is written
         self._answer: Answer | None = None
         # The model file and the conversation of the last answer, and how many messages were left out of it.
         self._last: tuple[str, str | None, int] = ("", None, 0)
@@ -86,17 +87,15 @@ class Talk:
     @contextmanager
     def nobody_talks(self) -> Iterator[None]:
         """For changing the model: ``AssistantBusy`` while an answer is being written, and none can begin meanwhile."""
-        if not self._turn.acquire(blocking=False):
-            raise AssistantBusy
+        self._turn.take()
         try:
             yield
         finally:
-            self._turn.release()
+            self._turn.give_back()
 
     def begin(self, conversation: str | None, question: str) -> Answer:
         """Store the question and begin to answer it. Raises when that is not possible; then nothing was stored."""
-        if not self._turn.acquire(blocking=False):
-            raise AssistantBusy
+        self._turn.take()
         try:
             model = self._assistant.look()
             if model.state != "ready":
@@ -112,7 +111,7 @@ class Talk:
             self._answer, self._last = answer, (model.file, answer.conversation.id, left_out)
             threading.Thread(target=self._write, args=(answer, model, writing), name="answer", daemon=True).start()
         except BaseException:
-            self._turn.release()
+            self._turn.give_back()
             raise
         return answer
 
@@ -203,7 +202,7 @@ class Talk:
             message = Message(answer.id, "assistant", "".join(words), began, model.name, state)
             problem = problem or "This answer could not be stored."
         self._answer = None
-        self._turn.release()  # first, so that whoever hears the end can ask the next question at once
+        self._turn.give_back()  # first, so that whoever hears the end can ask the next question at once
         answer.tell(Event("end", answer=message, problem=problem))
 
 

@@ -54,6 +54,17 @@ const here = async () => within(await screen.findByRole('region', { name: 'On th
 const onDiscs = async () => within(await screen.findByRole('region', { name: 'In the disc drive' }));
 const discLooks = (store: FakeModelStore) => store.asked.filter((route) => route === 'GET /v1/models/discs').length;
 
+describe('a model one cannot talk to', () => {
+  it('says so, can be deleted, and is not offered for use', async () => {
+    const message = 'This model does not talk. It turns texts into numbers for their meaning.';
+    renderPage(fakeModelStore({ models: [model({ context_length: null, fit: null, message })] }));
+    const [entry] = (await here()).getAllByRole('listitem');
+    expect(entry).toHaveTextContent(message);
+    expect(button('Delete Llama 3.2 3B')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /^Use / })).not.toBeInTheDocument();
+  });
+});
+
 describe('the models that are here', () => {
   it('says that there is none yet', async () => {
     renderPage(fakeModelStore());
@@ -62,13 +73,15 @@ describe('the models that are here', () => {
   });
 
   it('shows of each what it is called, its file and size, since when, whether it fits, and its checksum', async () => {
-    renderPage(fakeModelStore({ models: [model(), BROKEN] }));
+    const tried = model({ file: 'c.gguf', name: 'Tried', tasks: { asked: 5, kept: 5, right: 4 } });
+    renderPage(fakeModelStore({ models: [model(), BROKEN, tried] }));
     const entries = (await here()).getAllByRole('listitem');
-    expect(entries).toHaveLength(2);
-    const [first, second] = entries;
+    expect(entries).toHaveLength(3);
+    const [first, second, third] = entries;
     expect(first).toHaveTextContent(
       'Llama 3.2 3Bllama.gguf, 2.0 GiB, here since 26 December 2026This model fits: it needs 3.0 GiB',
     );
+    expect(third).toHaveTextContent('26 December 2026, understood 4 of 5 test tasksThis model fits');
     expect(within(first as HTMLElement).getByText('Checksum')).toBeInTheDocument();
     expect(first).toHaveTextContent(/ab12 ab12 ab12/);
     expect(second).toHaveTextContent('It is damaged.');
@@ -197,7 +210,8 @@ describe('using a model', () => {
   });
 
   it('says why it failed, and can be tried again or left alone', async () => {
-    const reason = 'It could not be loaded. It may be damaged, or there was not enough memory for it.';
+    const reason =
+      'It could not be loaded. It may be too new for this system, damaged, or too large for the free memory.';
     const store = fakeModelStore({ models: [model()] });
     const { onUse, onStopUsing } = renderPage(store, inState('failed', 'llama.gguf', reason));
     expect((await here()).getByRole('listitem')).toHaveTextContent(`${reason} To delete it, stop using it first.`);

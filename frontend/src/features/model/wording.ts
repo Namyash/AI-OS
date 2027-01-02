@@ -1,8 +1,9 @@
+import { formatSize } from '../../components/formatSize';
 import type { StateMarkKind } from '../../components/StateMark';
 import { ApiError } from '../../services/api-error';
 import type { Assistant } from '../../services/assistant';
 import { FileChangedError, type Repository } from '../../services/downloads';
-import type { Fit, Importing } from '../../services/models';
+import type { Fit, Importing, Model } from '../../services/models';
 import type { EntryState } from './ModelEntry';
 
 /** The mark that goes with whether a model fits. `null`: that cannot be said, and the words beside it say why. */
@@ -26,6 +27,12 @@ export function formatDay(milliseconds: number): string {
 /** Several facts as one text. Where that takes more than a line, it breaks between two of them and not within one. */
 export function joinFacts(...facts: string[]): string {
   return facts.map((fact) => fact.replaceAll(' ', '\u00a0')).join(', ');
+}
+
+/** The facts about a model that is here. How it did when it was tried is one of them, once that is known. */
+export function describeModel({ file, size_bytes, added_at, tasks }: Model): string {
+  const facts = [file, formatSize(size_bytes), `here since ${formatDay(added_at)}`];
+  return joinFacts(...facts, ...(tasks ? [`understood ${tasks.right} of ${tasks.asked} test tasks`] : []));
 }
 
 /** A checksum in groups of four, so that it can be compared by eye. */

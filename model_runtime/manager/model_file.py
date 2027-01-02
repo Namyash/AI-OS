@@ -40,6 +40,9 @@ _LOOK_AHEAD, _ENTRY = 1024**2, 32
 VERSIONS = (2, 3)
 ALIGNMENT, SMALLEST_ALIGNMENT, USUAL_ALIGNMENT = "general.alignment", 8, 32
 ARCHITECTURE = re.compile(r"[a-z0-9][a-z0-9_.-]{0,63}")
+_LAYER = re.compile(r"blk\.(\d+)\.")  # how the tables of a layer begin
+
+BELONGS_TO_A_MODEL = "This file belongs to a model but is not one."
 
 _UINT32, _UINT64 = struct.Struct("<I"), struct.Struct("<Q")
 # The types of values, as the format numbers them.
@@ -326,6 +329,23 @@ def _read_tables(source: _Source, count: int, alignment: int) -> tuple[Table, ..
     return tuple(tables.values())
 
 
+def _only_makes_another_faster(head: ModelHead) -> bool:
+    """Whether this is a helper that guesses the next words for a larger model. Publishers put it beside that model. It
+    says that it is a model, but nobody can talk to it, and the engine does not load it alone.
+
+    Either it names the layers of the model it is for (the engine asks only helpers for that), or it has no other layers
+    than those that guess: many models have some at their end, and they are also published without the rest.
+    """
+    kind = head.architecture
+    if f"{kind}.target_layers" in head.values:
+        return True
+    layers, guessing = (head.values.get(f"{kind}.{name}") for name in ("block_count", "nextn_predict_layers"))
+    if not isinstance(layers, int) or not isinstance(guessing, int) or guessing < 1:
+        return False
+    there = [int(found[1]) for table in head.tables if (found := _LAYER.match(table.name))]
+    return all(layer >= layers - guessing for layer in there)
+
+
 def read_head(file: BinaryIO) -> ModelHead:
     """The head of the model in ``file``, from its start. Raises ``ModelFileError`` when anything about it is wrong."""
     source = _Source(file)
@@ -344,5 +364,8 @@ def read_head(file: BinaryIO) -> ModelHead:
     if parts not in (0, 1):
         raise ModelFileError("one-part", "This is one of several parts of a model. The model is needed as one file.")
     if known.get("general.type", "model") != "model" or not tables:
-        raise ModelFileError("other-kind", "This file belongs to a model but is not one.")
-    return ModelHead(known, _read_tables(source, tables, _alignment(known)))
+        raise ModelFileError("other-kind", BELONGS_TO_A_MODEL)
+    head = ModelHead(known, _read_tables(source, tables, _alignment(known)))
+    if _only_makes_another_faster(head):
+        raise ModelFileError("other-kind", BELONGS_TO_A_MODEL)
+    return head

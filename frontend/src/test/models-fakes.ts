@@ -16,6 +16,7 @@ export function model(overrides: Partial<Model> = {}): Model {
     added_at: Date.UTC(2026, 11, 26, 12),
     fit: 'fits',
     message: 'This model fits: it needs 3.0 GiB of memory, and 5.2 GiB are free.',
+    tasks: null,
     ...overrides,
   };
 }

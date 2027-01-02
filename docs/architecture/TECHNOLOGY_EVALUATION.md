@@ -30,6 +30,7 @@ Verdicts are decisions for the initial release, with the condition under which e
 | Needs template support | yes | no | no |
 | Cost | none | small decoding overhead | retries |
 
-Because small local models are unreliable at free-form tool calling, grammar-constrained decoding is the default strategy whenever
-the runtime supports it; native tool calls are used only after a per-model probe passes. Plans always go through schema validation,
+Because small local models are unreliable at free-form tool calling, grammar-constrained decoding is the only strategy (decided in M2.6 after
+measuring, [TOOL_EXECUTION_MODEL](TOOL_EXECUTION_MODEL.md) section 5): it held for 82 of 82 published chat templates, and Llama 3.2 1B understood 6 of 8 small tasks
+with it, 4 of 8 with its native tool calls, and none when it was only asked for JSON in words. Plans always go through schema validation,
 so a wrong guess fails closed instead of executing. Context length is capped by the memory estimate, not by what the model advertises.

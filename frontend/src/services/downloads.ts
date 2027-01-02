@@ -1,4 +1,4 @@
-import type { ApiClient } from './api-client';
+import { type ApiClient, HELPER_TIMEOUT_MS } from './api-client';
 import { isCount, isRecord, isText } from './guards';
 import { isListOf, isTextOrNull } from './models';
 
@@ -11,9 +11,6 @@ import { isListOf, isTextOrNull } from './models';
  * Every reply is checked with a guard because the backend is an external boundary. Names and licences in it were written by
  * strangers: they are shown as text and nothing else.
  */
-
-/** The backend may wait 15 s for the service. Giving up earlier would throw away an answer that is on its way. */
-export const DOWNLOADS_TIMEOUT_MS = 20_000;
 
 /** One entry of a search: a publisher's page there, which can hold several packings of a model. */
 export interface Repository {
@@ -138,13 +135,13 @@ export async function searchRepositories(
   words: string,
   signal?: AbortSignal,
 ): Promise<Repository[]> {
-  const options = { signal, timeoutMs: DOWNLOADS_TIMEOUT_MS };
+  const options = { signal, timeoutMs: HELPER_TIMEOUT_MS };
   return (await client.post('/v1/downloads/search', { words }, isSearchResult, options)).repositories;
 }
 
 /** Asks huggingface.co which files are in a repository. */
 export function fetchFiles(client: ApiClient, repository: string, signal?: AbortSignal): Promise<RepositoryFiles> {
-  const options = { signal, timeoutMs: DOWNLOADS_TIMEOUT_MS };
+  const options = { signal, timeoutMs: HELPER_TIMEOUT_MS };
   return client.post('/v1/downloads/files', { repository }, isRepositoryFiles, options);
 }
 
@@ -153,7 +150,7 @@ export function fetchFiles(client: ApiClient, repository: string, signal?: Abort
  * Rejects with an ApiError when it is refused: `download_refused`, and its `detail` says why.
  */
 export function startDownload(client: ApiClient, request: DownloadRequest): Promise<Download> {
-  return client.post('/v1/downloads', request, isDownload, { timeoutMs: DOWNLOADS_TIMEOUT_MS });
+  return client.post('/v1/downloads', request, isDownload, { timeoutMs: HELPER_TIMEOUT_MS });
 }
 
 /** The file at huggingface.co is not the one any more whose download broke off. */
@@ -179,10 +176,10 @@ export async function continueDownload(
 
 /** How far it is. Asking this reaches nothing outside of this computer. */
 export function fetchDownload(client: ApiClient, signal?: AbortSignal): Promise<Download> {
-  return client.get('/v1/downloads', isDownload, { signal, timeoutMs: DOWNLOADS_TIMEOUT_MS });
+  return client.get('/v1/downloads', isDownload, { signal, timeoutMs: HELPER_TIMEOUT_MS });
 }
 
 /** Stops it. What has come in so far is deleted, also of one that broke off. */
 export function stopDownload(client: ApiClient): Promise<Download> {
-  return client.delete('/v1/downloads', isDownload, { timeoutMs: DOWNLOADS_TIMEOUT_MS });
+  return client.delete('/v1/downloads', isDownload, { timeoutMs: HELPER_TIMEOUT_MS });
 }

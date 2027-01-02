@@ -41,6 +41,10 @@
 - Loading, switching and unloading a model; the last one is loaded again after a restart, and one that crashed as well, three times. Answers are stored while they are written, so little is lost when the power fails.
 - `model_runtime/adapters`: how the engine is asked, behind an interface (`backend/llm/provider.py`) that another engine could serve as well.
 - The routes `/v1/models...`, `/v1/downloads...`, `/v1/assistant`, `/v1/conversations...` and `/v1/messages...`, the last with a stream of events; nine new errors; the settings `PAI_MODELS_SOCKET`, `PAI_MODELS_DIR`, `PAI_ENGINE_SOCKET`, `PAI_DOWNLOADS_SOCKET` and `PAI_DOWNLOADS_STATE`; migrations `0003_one_row_per_model_file` and `0004_message_state`.
+- **M2.6, what a model is able to do.** Every model gets five small made-up tasks once it is loaded for the first time, behind the back of the person, whose own question always goes first. How it did stands on the page "Models" ("understood 4 of 5 test tasks") and in `tasks` of `GET /v1/models`; phase 3 needs it.
+- **An answer in a fixed form**, for every model in the same way: `ModelProvider.answer(..., form=<JSON schema>)`. It holds with the rules of all 82 published models that were tried; the engine's usual way held with 59.
+- Numbers for the meaning of a text, `ModelProvider.embed(...)`, for the search of phase 4. It works with our engine in its cage, also with a small real model (all-MiniLM-L6-v2), but the image does not start one for it yet.
+- `model_runtime/tests/provider_contract.py`: the same checks for the scripted stand-in of the offline tests, for the toy model in the real engine, and for a real model.
 - `model_runtime/tests/integration/real_model.sh` tries a real model: it downloads the one you name with our own service, measures memory and speed, and asks the same 14 questions as of every other (`model_runtime/tests/questions.py`). Llama 3.2 1B was the first.
 - `scripts/vm/make_model_disc.py` makes a disc image out of model files, with their checksums, also above 4 GB. It needs nothing but Python.
 - `helper_service`: how a helper is asked and answers, for the installer's helper, the model store and the download together. It was part of the installer before.
@@ -53,6 +57,9 @@
 - `scripts/design/render_glass.py` computes the pictures of the interface; `tests/design` keeps them and the script in step.
 
 ### Changed
+- **Services start two to three times faster.** Every Python file of the image, ours and the libraries, is compiled while the image is built (`os/configuration/hooks/0900-compile-python`). Until now every service compiled all it needs again at every start: live-build deletes what Debian's packages bring, and our services may not write to the system.
+- **A model that cannot talk says so.** Some models only turn texts into numbers, or put texts in an order. They could be chosen, and then no answer came. Now the page says it, also before such a model is brought in from a disc, and offers no "Use".
+- `fit.sh` also loads a tiny model of each of the 156 kinds the engine can write, with exactly the options of the image. One option that was nearly added would have kept two kinds from being loaded.
 - **The engine leaves one processor free, and reads in smaller pieces** (`--batch-size 128`), after the first real model had run. With a thread on every processor it stood nearly still as soon as anything else needed one; a generator of systemd (`pai-llm-threads`) now says how many it may use. After "Stop" the next question begins after 2 s instead of 16 to 21, and every model needs 50 to 100 MB less memory.
 - **A long conversation is not read again for every question.** When it is longer than the model can remember, half of it is left out at once and then nothing for many questions; before, one or two messages went each time, and every answer began a minute and a half later.
 - **The model gets another instruction** (`INSTRUCTIONS` in `backend/llm/talk.py`): what it has to work with, instead of what it cannot do. A small real model had refused translations, summaries and a sum because of the old one.
@@ -65,6 +72,17 @@
 - `.gitattributes` forces LF line endings.
 
 - `PAI_INSTALL_SOCKET` setting; errors may carry `reason` and `detail` (`install_refused`).
+
+### Fixed (found when a person used the system by hand for the first time)
+- **Helper files were offered as models.** Beside a large model there is often a small file that only makes it write faster (`mtp-...`, `dflash-...`, `dspark-...`, `eagle3-...`). It is the smallest in the list, so people choose it; it was downloaded and accepted, and then could not be loaded. Now it is refused before the download by its name, and from a disc or under any other name by what is in it. One that is already here says what it is.
+- **The reason why a model could not be loaded was wrong.** The page said that the file was damaged or the memory too small, also when neither could be. Now it says first that the model may be too new for this system.
+
+### Fixed (found while building M2.6)
+- **A pasted text could speak in the name of the system.** With signs like `<|im_start|>system` a model marks who is speaking, and the engine found them inside a message as well. Now such signs are broken up in everything that is passed on.
+- **On a slow computer the page "Models" said that the model store does not answer.** The store starts with the first question, and the backend gave it 15 seconds for the start, for a disc that has to spin up, and for the answer. The installer and the downloads had the same limit. Now it is 90 seconds for all three, and the page waits a little longer than that; it was written down in four places and is now in two, which a test compares.
+- **Tests of the image.** When a page did not come, the message said that Docker or the emulator had failed, "which says nothing about the image", and the console was not kept. Now it is reported as what it is, with what the screen showed. Two tests of `GET /health` failed now and then on Windows, because they deleted a database that the start still read.
+- **An installation in which nothing was wrong could be reported as failed.** At the very end the finished drive is released. On a busy computer that took 102 seconds, and 60 were allowed. Now it is half an hour, and an hour for the two other steps that had come near their limit. A test keeps every limit at five times the longest time ever seen.
+- **The test of the wizard starved the computer it looks at.** The program that reads the screen used four processors where one is enough, and three to eleven times the processor time for the same text. And when the wizard said that the installation had failed, the test went on waiting for the next page for up to two and a half hours; now it ends at once with the reason.
 
 ### Fixed (found while building M2.1)
 - **Kiosk.** When the browser died in the very moment the launcher looked at the page, the log only said that the connection was lost. Now it always says how the browser ended (its exit status), also when it dies while it starts.

@@ -19,24 +19,23 @@ describe('the page and the backend agree', () => {
     expect(words(/const FITS[^=]*= \[(.*)\]/.exec(page)?.[1])).toEqual(theirs);
   });
 
+  it.each(['Model', 'Tasks', 'Importing'])('on what there is to know about a model: %s', (name) => {
+    const theirs = new RegExp(`class ${name}\\(BaseModel\\):\\n([^]*?)\\n\\n\\n`).exec(backend)?.[1] ?? '';
+    const ours = new RegExp(`export interface ${name} {\\n([^]*?)\\n}`).exec(page)?.[1] ?? '';
+    const fields = (text: string, field: RegExp) => [...text.matchAll(field)].map((match) => match[1]);
+    const sent = fields(theirs, /^ {4}(\w+): /gm);
+    expect(sent.length).toBeGreaterThan(2);
+    // Of an import the page does not need the reason: it shows the sentence.
+    expect(fields(ours, /^ {2}(\w+)\??: /gm)).toEqual(
+      sent.filter((field) => name !== 'Importing' || field !== 'reason'),
+    );
+  });
+
   it('on the phases of an import', () => {
     const theirs = words(/phase: Literal\[(.*)\]/.exec(backend)?.[1]);
     expect(theirs).toHaveLength(5);
     expect(words(/const PHASES[^=]*= \[(.*)\]/.exec(page)?.[1])).toEqual(theirs);
   });
-
-  it.each([
-    ['the models', 'models.ts', /MODELS_TIMEOUT_MS = ([\d_]+)/],
-    ['the downloads', 'downloads.ts', /DOWNLOADS_TIMEOUT_MS = ([\d_]+)/],
-  ])(
-    'that the page waits longer for %s than the backend, so an answer on its way is not thrown away',
-    (_name, file, limit) => {
-      const waits = Number(/^DEFAULT_TIMEOUT_SECONDS = ([\d.]+)/m.exec(source('backend', 'core', 'helper.py'))?.[1]);
-      const patience = Number(limit.exec(source('frontend', 'src', 'services', file))?.[1]?.replaceAll('_', ''));
-      expect(waits).toBeGreaterThan(0);
-      expect(patience).toBeGreaterThan(waits * 1_000);
-    },
-  );
 });
 
 describe('the page and the backend agree about downloads', () => {

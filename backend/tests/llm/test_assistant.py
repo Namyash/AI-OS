@@ -15,6 +15,7 @@ from backend.llm.assistant import MOST_CRASHES, NOT_LOADED, InUse
 from backend.tests.llm.talk_support import GIB, TOY, Place, wait_for
 from model_runtime.adapters.llama_cpp import EngineError, EngineUnavailable
 from model_runtime.manager.machine import Machine
+from model_runtime.tests.toy_model import GIVES_NUMBERS, toy_model
 
 
 @pytest.fixture
@@ -30,6 +31,36 @@ def test_a_model_is_loaded_when_the_person_wants_it(place: Place) -> None:
     place.engine.loads.set()
     assert place.settled() == InUse("ready", "small.gguf", "The small")
     assert place.remembered() == ["small.gguf"] and place.assistant.context() == 1000
+
+
+def test_whoever_wants_to_know_hears_of_every_model_that_is_ready(place: Place) -> None:
+    ready: list[tuple[str, str]] = []
+    place.assistant._when_ready = lambda model: ready.append((model.file, place.assistant.look().state))
+    place.use("small")
+    place.engine.cannot_load.add("other")
+    place.use("other")
+    place.engine.loads.clear()
+    place.assistant.use("small.gguf")
+    place.assistant.stop_using()  # before it is loaded
+    place.engine.loads.set()
+    wait_for(lambda: "load" not in {thread.name for thread in threading.enumerate()}, "the end of all loading")
+    assert ready == [("small.gguf", "ready")]
+
+
+def test_nobody_hears_of_a_model_that_is_not_wanted_any_more_when_it_is_ready(place: Place) -> None:
+    ready: list[InUse] = []
+    remember = place.assistant._remember
+
+    def changes_their_mind(file: str | None) -> None:
+        remember(file)
+        if file is not None:  # it is loaded, and this is the last moment
+            place.assistant._remember = remember  # type: ignore[method-assign]
+            place.assistant.stop_using()
+
+    place.assistant._remember, place.assistant._when_ready = changes_their_mind, ready.append  # type: ignore[method-assign]
+    place.assistant.use("small.gguf")
+    wait_for(lambda: "load" not in {thread.name for thread in threading.enumerate()}, "the end of loading")
+    assert ready == [] and place.assistant.look() == InUse()
 
 
 def test_another_model_takes_the_place_of_the_first(place: Place) -> None:
@@ -75,9 +106,11 @@ def test_a_model_that_came_in_a_moment_ago_is_found(place: Place) -> None:
 
 def test_what_cannot_work_is_refused_with_a_way_out(place: Place) -> None:
     place.put("broken", TOY[:1000])
+    place.put("numbers", toy_model(more=GIVES_NUMBERS))
     for file, reason, text in (
         ("missing.gguf", "not-there", "not here any more"),
         ("broken.gguf", "unusable", "not complete"),
+        ("numbers.gguf", "unusable", "does not talk"),
     ):
         with pytest.raises(ModelRefused) as caught:
             place.assistant.use(file)
@@ -173,6 +206,9 @@ def test_a_file_that_the_engine_does_not_take_cannot_be_used(place: Place, monke
     place.put("late")
     refused = place.use("late")
     assert (refused.state, refused.file, refused.message) == ("failed", "late.gguf", NOT_LOADED)
+    # The engine only says that it did not work. So the person hears everything that it can be: a checksum that matches
+    # and enough memory leave one reason, and that has to be among them.
+    assert all(reason in NOT_LOADED for reason in ("too new for this system", "damaged", "memory"))
 
 
 def test_how_much_a_model_can_remember_is_only_known_while_it_is_loaded(place: Place) -> None:

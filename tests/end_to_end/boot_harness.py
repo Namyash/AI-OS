@@ -24,7 +24,7 @@ import threading
 import time
 import unicodedata
 import uuid
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
@@ -404,13 +404,14 @@ def stream_container(
     )
 
 
-def require_a_real_run(outcome: StreamOutcome, what: str) -> None:
+def require_a_real_run(outcome: StreamOutcome, what: str, verdicts: Collection[int] = (0,)) -> None:
     """Raise BootEnvironmentError when the container ended with a failing status before the goal was reached.
 
     The status of a container whose guest powered off is QEMU's own, 0. Anything else (docker could not start it, the
-    ISO or the disk could not be read, the emulator crashed) says nothing about the image under test.
+    ISO or the disk could not be read, the emulator crashed) says nothing about the image under test, except for the
+    other `verdicts`: the statuses of a container that has one of its own for what it found.
     """
-    if outcome.ended_by_itself and outcome.returncode != 0 and not outcome.stopped_by_handler:
+    if outcome.ended_by_itself and outcome.returncode not in verdicts and not outcome.stopped_by_handler:
         raise BootEnvironmentError(
             f"the {what} container exited with status {outcome.returncode} before the guest printed a verdict; "
             "docker, the ISO or the emulator failed, which says nothing about the image. Last output:\n"

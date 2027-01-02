@@ -279,7 +279,8 @@ is no way out of its network. It boots the ISO twice, about two minutes each: on
 The image is tested as it is; nothing is added to it. Two more disks carry a script and the [toy model](../architecture/LOCAL_AI_DESIGN.md#8-the-toy-model). They have no file system, and a
 disk without one is a file to Linux, so the kernel option `systemd.run="/usr/bin/python3 /dev/vda"` starts the script straight from the disk, as root, instead of the
 interface. `engine_guest.py` then puts the model among the models, has it loaded and asks it something, looks at what the model's process sees, and enters the network of
-the engine and of the model to try to reach this machine's own address. Every fact is a line `PAI-ENGINE|<name>|<value>` on the console; `engine_harness.py` compares them
+the engine and of the model to try to reach this machine's own address. It asks the model store what is in the drive, which has to be answered in the time the backend
+would wait, although the store starts with this question. It has the backend, in its own service, load the model and try it with its five tasks. And it looks for Python files that would have to be compiled again at every start. Every fact is a line `PAI-ENGINE|<name>|<value>` on the console; `engine_harness.py` compares them
 with what is expected, and a fact that is missing is a failure. The console is saved as `pai-e2e-last-engine-boot-<processor>.log` in the temporary directory.
 
 | Fact | Why it matters |

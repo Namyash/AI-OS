@@ -1,7 +1,9 @@
 """Boots the built ISO and has the engine for AI models on it answer, on a new and on an old processor (both imitated).
 
 A model is loaded and gives its answer word for word, and from inside the engine's network nothing can be reached, not
-even this machine's own address. The backend's code is asked whether the model fits, from where the backend runs.
+even this machine's own address. The backend's code is asked whether the model fits, from where the backend runs. The
+model store has to read the drive in the time the backend gives it, and no program may have to be compiled at its start.
+
 Slow (minutes for each processor) and needs Docker plus an ISO:
 
     python -m pytest tests/end_to_end/test_engine_iso.py -m e2e
@@ -27,7 +29,7 @@ from tests.end_to_end.boot_harness import (
     locate_iso,
     printable_console_text,
 )
-from tests.end_to_end.engine_harness import boot_and_ask, engine_problems, fit_problems, read_facts
+from tests.end_to_end.engine_harness import boot_and_ask, engine_problems, fit_problems, patience_problems, read_facts
 
 pytestmark = pytest.mark.e2e
 
@@ -52,7 +54,7 @@ def test_the_engine_on_the_image_answers_and_has_no_way_out(processor: str, tmp_
     facts = read_facts(console)
     print(f"console log: {log}", *(f"{name}: {value}" for name, value in facts.items()), sep="\n  ")
 
-    problems = engine_problems(facts) + fit_problems(facts)
+    problems = engine_problems(facts) + fit_problems(facts) + patience_problems(facts)
     if outcome.timed_out:
         problems.insert(0, "the boot timed out before the guest was done (see PAI_BOOT_TIMEOUT)")
     parts = facts.get("part for the processor")

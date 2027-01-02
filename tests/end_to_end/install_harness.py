@@ -47,6 +47,7 @@ from tests.end_to_end.boot_harness import (
     stream_container,
 )
 from tests.end_to_end.container_install import NO_UEFI_EXIT_STATUS
+from tests.end_to_end.container_wizard import STAGE_FAILED_EXIT_STATUS
 from tests.end_to_end.install_console import (
     FirstOf,
     PromptTyper,
@@ -102,6 +103,7 @@ UEFI_MODES = ("auto", "on", "off")
 CONTAINER_PREFIX = "pai-instharness"
 IN_CONTAINER_SCRIPT = f"{IN_CONTAINER_HARNESS}/container_install.py"
 IN_CONTAINER_WIZARD_SCRIPT = f"{IN_CONTAINER_HARNESS}/container_wizard.py"
+SCREEN_VERDICTS = (0, STAGE_FAILED_EXIT_STATUS)  # it reached the last page, or a page did not come
 WIZARD_USERNAME = "owner"  # the account name the wizard run types; the installed system is checked, not logged into
 IN_CONTAINER_DISKS = "/disks"
 LOG_DIR = Path(tempfile.gettempdir())
@@ -372,11 +374,11 @@ class InstallSession:
             echo=_echo_for(self.config),
             scrub=self.scrubber.scrub,
         )
-        require_a_real_run(outcome, "wizard")
+        require_a_real_run(outcome, "wizard", SCREEN_VERDICTS)
         problems = wizard_problems(
             outcome.output,
             timed_out=outcome.timed_out,
-            exited_by_itself=outcome.ended_by_itself and outcome.returncode == 0,
+            exited_by_itself=outcome.ended_by_itself,
             echoed_secret=self.scrubber.hits > hits_before,
         )
         return StepResult(outcome, problems, save_log("wizard", outcome.output))
@@ -417,12 +419,12 @@ class InstallSession:
             echo=_echo_for(self.config),
             scrub=self.scrubber.scrub,
         )
-        require_a_real_run(outcome, f"run {label!r} by screen")
+        require_a_real_run(outcome, f"run {label!r} by screen", SCREEN_VERDICTS)
         problems = screen_run_problems(
             label,
             outcome.output,
             timed_out=outcome.timed_out,
-            exited_by_itself=outcome.ended_by_itself and outcome.returncode == 0,
+            exited_by_itself=outcome.ended_by_itself,
             echoed_secret=self.scrubber.hits > hits_before,
         )
         return StepResult(outcome, problems, save_log(label, outcome.output))

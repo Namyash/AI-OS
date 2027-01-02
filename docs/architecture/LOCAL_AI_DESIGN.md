@@ -99,8 +99,8 @@ The unit fulfils the same rules as every service of the image (`tests/security/t
   (`memory` in `GET /models`). Where its weights or its conversation are larger than ours, the file is of a kind that our calculation does not know yet, and the engine is right. (Its working
   memory it counts 250 to 540 MB too high: with an answer for each of 512 tokens, of which it only ever makes one.) Looking for new files (`/models?reload=1`) wipes the note about a failed
   load, so read that first.
-- **M2.6, any model.** `ModelProvider` (`backend/llm/provider.py`) and the adapter for this engine (`model_runtime/adapters`) are there. Still to come: what a model is able to do (can it answer
-  in a fixed form?), tried once for each and stored with it, and turning texts into numbers for their meaning.
+- **M2.6, any model.** Built, described in section 9: `ModelProvider` (`backend/llm/provider.py`), the adapter for this engine (`model_runtime/adapters`), and what a model is able to do.
+  Phase 3 asks for its plans with `answer(..., form=...)`. Phase 4 needs an engine of its own for `embed`, beside the one people talk to.
 - **M2.8, who is asking.** Independent of the engine.
 - **M2.9, proof.** The image, the toy model on a second disc, no network card.
 
@@ -118,7 +118,7 @@ self-checks and the toy model. Nothing uses the engine yet: the interface still 
 
 | Test | What it showed |
 |---|---|
-| `bash model_runtime/tests/integration/run.sh`: the real engine in the real service, under Debian's systemd in a container. 128 checks, about a minute | The service starts in its cage and answers the backend and the self-check; the window's account is refused. The toy model is found, measured before it is loaded, loaded, and answers word for word, in one piece and word by word. Nothing of what is asked gets into the log, also when the engine cannot read it, and no file is left behind. Four kinds of damaged files are refused; the engine and the log say so. If the model's process dies or needs too much memory, the engine goes on; if the engine itself dies, it comes back by itself |
+| `bash model_runtime/tests/integration/run.sh`: the real engine in the real service, under Debian's systemd in a container. 129 checks, about a minute | The service starts in its cage and answers the backend and the self-check; the window's account is refused. The toy model is found, measured before it is loaded, loaded, and answers word for word, in one piece and word by word. Nothing of what is asked gets into the log, also when the engine cannot read it, and no file is left behind. Four kinds of damaged files are refused; the engine and the log say so. If the model's process dies or needs too much memory, the engine goes on; if the engine itself dies, it comes back by itself |
 | The same run, with a stranger's program in the engine's place ([`intruder.py`](../../model_runtime/tests/integration/intruder.py)), as if a manipulated model file had taken it over | It tries 32 ways out: the network and the connections of others, starting programs in five ways, the data of others, changing a model, leaving something behind, the kernel itself. **Inside the cage none of them works. Without the cage all of them do** (but for one that this computer does not offer to anybody), so each of them is a real attack |
 | The same run, with the engine's own tools for running commands switched on by purpose | No command can be started. Without the lock it can |
 | The same run on an imitated processor of 2006 | The engine takes another calculating part than on today's processor, and gives the same answer |
@@ -266,6 +266,9 @@ service, not the backend, and no request says how long it stays open or for whom
 1. **The person searches**, and what they typed goes to huggingface.co. Of the answer only what is needed is taken, and each field is checked: strangers wrote it.
 2. **Before anything is fetched** it is said whether the file can be had: not when it needs an account there, is one of several parts, or belongs to a model without being one, and not when the disk has not
    twice the room for it (for a moment there are two copies) or a model of this name is here. Otherwise its size is compared with the free memory.
+   Publishers put small helpers beside a large model, which writes faster with them; nobody can talk to them. The names that the engine has fixed for them (`mtp-`, `dflash-`, `dspark-`, `eagle3-`, and `mmproj` for the part that looks at pictures) are enough
+   to refuse them here. The store decides by what is in the file: a helper names the layers of the model it is for (`target_layers`), or it has no layer that does not guess (`nextn_predict_layers` against `block_count` and the tables that are there). A whole
+   model with guessing layers of its own has all its other layers as well, and is accepted.
 3. **What the person has allowed is exactly that:** this version, this size, this checksum. Whatever else comes in is thrown away.
 4. **When the connection breaks** it goes on from there, by itself for about a minute, and after that when the person says so, also after a restart. The checksum is always that of the whole file.
 5. **The store takes it** from the waiting folder as if from a disc: it is looked at, copied, compared once more, and only then it gets its name. The account that reaches the internet never writes among
@@ -281,7 +284,7 @@ How far a download is, stands in a note that the backend reads: asking the servi
 | The same run, with a stranger's program in the service's place | Of 30 ways it finds 7 open: starting programs, which gain nothing by it, reading our program code, and its temporary folder. It reaches no other service, no model and nobody's data |
 | Our program against the real huggingface.co, from Debian, on 26 December 2026 | It finds what is searched and lists the files with size, licence and checksum. No model was downloaded |
 
-### Loading a model and talking to it (M2.5, M2.7, and most of M2.6)
+### Loading a model and talking to it (M2.5, M2.7)
 
 The person chooses a model on the page "Models" and talks to it on the first page. Three parts of the backend do it:
 
@@ -299,12 +302,47 @@ nothing by itself.
 
 | Test | What it showed |
 |---|---|
-| `bash model_runtime/tests/integration/run.sh talk_in_container`: the code of the backend against the real engine in its real service. 25 checks | It loads, answers word by word, remembers the conversation, stops, and refuses a question that is too long. **Ten switches in a row leave no process and no memory behind.** When the model's program or the whole engine is killed, the model is there again and answers |
+| `bash model_runtime/tests/integration/run.sh talk_in_container`: the code of the backend against the real engine in its real service. 60 checks, with those of M2.6 | It loads, answers word by word, remembers the conversation, stops, and refuses a question that is too long. **Ten switches in a row leave no process and no memory behind.** When the model's program or the whole engine is killed, the model is there again and answers |
 | The same run, with the rules of 82 published models | Every model says in its file how it wants a conversation to be written down, and some refuse what does not suit them. All 82 that the engine's source brings along and that can be talked to accept ours and see the whole of it, among them those of Llama, Gemma, Qwen, Mistral, Phi, Granite, DeepSeek and gpt-oss. One refused at first: we had asked it for two contradictory things |
 | The offline run | Everything that can go wrong on the way, with a scripted engine: refusals, crashes, a change of mind, a full memory, a page that goes away in the middle. 559 mistakes made on purpose in the code of M2.3 to M2.7 were all noticed, and 56 in what M2.9 has changed |
 | The finished image, `tests/end_to_end/test_wizard_iso.py`: on the system that the wizard has installed, without a network, with real key presses | A disc lies in the drive. A letter, a file that claims to be huge, and a damaged model are refused with their reasons on the screen. The toy model comes in, its checksum matches, it is used, and it answers. After switching off and on again, without the disc, it is there by itself, answers again, and the conversation of before is in the list |
 
 **Not tested:** a real drive, VMware, VirtualBox. A real model comes next.
+
+### What a model is able to do (M2.6)
+
+Three questions decide of what use a model is for the next phases: can one talk to it at all; does it answer in a fixed form and understand what is wanted; and does it turn texts into numbers for their meaning?
+
+**Whether one can talk to it stands in its file.** Some models turn texts into numbers, others put texts in an order or write a whole text at once. The engine loads them all, and until now a person only noticed by an answer that never came. Now `model_runtime/manager/purpose.py` reads it from the head of the file. The page says so instead of whether the model fits, and offers no "Use"; of a model on a disc it says so before it is brought in.
+
+**The fixed form is forced on a model, in one way for all.** Phase 3 needs plans that a program can read. The engine can let a model write only what fits into a form (a JSON schema). Then the form is certain; whether what stands in it is right is another matter. Four ways to ask for that, tried with the rules of 82 published models, and with eight small tasks for Llama 3.2 1B:
+
+| Way | The form is kept | The small model understood |
+|---|---|---|
+| Asking for it in words | Never: there was always something around it | 0 of 8 |
+| The "tool calls" that a model has learned | Only by models that know them | 4 of 8 |
+| The form as part of the usual question | With 59 of the 82 at once. The others think first, perhaps without end, or the engine leaves the form out, mostly without a word, or refuses it | 4 of 8 |
+| **The conversation is written down by the rules of the model, and the answer goes on from there in the form** | **With all 82** | **6 of 8** |
+
+With eight tasks two more or less are chance; the first column decides. So the adapter knows only the last way: `answer(..., form=...)`. The answer is the most likely one, without chance, so the same question gets the same answer. In a form every text, list and number needs a limit, and whatever decides about the rest must not be optional: a model can go on without end, and leaves out what it may.
+
+**Every model is tried once**, right after it was loaded for the first time (`backend/llm/tasks.py`, `trial.py`): five made-up tasks like "First make a folder called Photos, then set a timer for ten minutes." It has to write down the steps in a form. Nothing of it is ever done. The instruction shows the steps as they have to be written; one that describes them in sentences was tried as well and did no better (5 of 8 tasks against 6). How many it was given, how many answers had the form and how many were right is stored with the model, and the page says "understood 4 of 5 test tasks". That was Llama 3.2 1B, with 2.7 s for each task. Asked how high the highest mountain is, it wanted to create a folder "Mount Everest". Five tasks are enough to notice a model that is of no use for tasks, not to choose the better of two good ones; that is step M3.4, with about 100.
+
+**Nobody waits for that.** The person can talk to the model at once, and whatever they want goes first: the trial ends, the first word comes after 0.9 s, as always, and the next task is given the next time the model is loaded. Why not in the next pause: the engine remembers one conversation at a time, so a task in between would make it read a long one again. A model that ends because of a task gets no further one, or it would end every time it is loaded.
+
+**A sign of the model in a message is only a word.** With signs like `<|im_start|>system` the rules of a model mark who is speaking, and the engine finds them inside a message as well. So a text that somebody pastes, and later a document, could end the message of the person and go on as if it were the system that speaks. This was already so in the conversations of M2.7, and was found here. Now the adapter looks for such signs in everything it passes on, and breaks them up with a character that nobody sees. (The engine has an option against this, `--no-chat-input-special`. We do not use it: it takes the rules of some models apart as well. Phi-4 mini puts its signs together out of `<|`, the role and `|>`; with the option 19 tokens became 35, and the model would not have known its own signs any more.)
+
+**Numbers for the meaning of a text:** `embed(...)` gives a row of numbers for each text, and the more alike two texts are, the more their rows point the same way. This works with our engine in its cage, also with a real model: with all-MiniLM-L6-v2 (25 MB, tried on 28 December 2026) five of five sentences were nearer to one that says the same in other words than to one that uses the same word for something else. "How do I bake bread?" has 0.72 in common with "Instructions for making a loaf at home", and 0.52 with "I earn my bread as a teacher". It needs 0.05 GiB of memory, and 20 texts of about 60 words took 1.7 s. But this is **not on the image yet**: the engine has to be started for it (`--embeddings`). That option costs neither memory nor speed, so it was nearly added for all; but two of the 156 kinds of models we can try (`deepseek4`, `qwen4exp`) then end the engine while they are loaded. So the small model for the search gets a process of its own in phase 4 (M4.3), beside the one people talk to. It needs larger pieces there as well: most of these models take no more tokens at once than the engine reads in one piece, which is 128 here, and the texts of phase 4 have 300 to 500.
+
+| Test | What it showed |
+|---|---|
+| The contract (`model_runtime/tests/provider_contract.py`): what whatever runs a model has to do, in 19 checks for a model that talks and 6 for one that gives numbers | The scripted stand-in of the offline tests, the toy model in the real service, and Llama 3.2 1B in the real service pass the same 19. The stand-in, a toy model and all-MiniLM-L6-v2 pass the same 6 |
+| `bash model_runtime/tests/integration/run.sh talk_in_container` | All 82 published rules: a form is kept, and the model reads the same number of tokens for it as for an answer. The trial with the real engine. A sign of the toy model in a message counts as a word, in a conversation and for a form; without our precaution the engine takes it for its own |
+| `bash model_runtime/tests/integration/fit.sh` | With exactly the options of the image the engine loads all 156 kinds, and can write with those that we say can talk, and only with those |
+| `bash model_runtime/tests/integration/real_model.sh ... tasks contract` | The contract and the trial with a real model, and that a question in the middle of the trial does not wait |
+| The offline run | The trial with everything that can happen on the way: a person who asks, or takes another model; a model that ends, an engine that is away, a database that cannot be written. 82 mistakes made on purpose in the code of this step were all noticed |
+
+**Not tested:** a real model that thinks before it answers.
 
 ### A real model (M2.9, begun)
 
@@ -381,6 +419,7 @@ were really given, and prints every answer, because a person sees more than a pa
 |---|---|
 | A manipulated model file takes over the engine. Holes of this kind are found every few months | The cage: no network, no other programs, no foreign files, no write access. Only models with a known checksum are offered (M2.4) |
 | The engine's built-in tools run commands | Off by default, never switched on, and nothing there that could be started |
+| A text contains a sign of the model and goes on as if it were the system that speaks | The adapter breaks up such signs in everything it passes on (M2.6). That a text can still *ask* for something in plain words is the work of the guard in phase 3 |
 | A model takes all memory | Measured before loading (M2.2), a limit for the service, and it is ended first |
 | A taken-over engine sends manipulated answers | The backend treats every answer as foreign text. An answer can never do anything by itself (phase 3) |
 | Conversations end up in a log | Only the reasons for a failed start get through the filter. Tests ask a good question, an unreadable one and one with a broken rule for the answer, and look for them in the log |

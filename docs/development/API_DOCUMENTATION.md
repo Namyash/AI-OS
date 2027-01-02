@@ -241,9 +241,11 @@ answer is cached (`Cache-Control: no-store`), and a request that changes somethi
 | `DELETE /v1/models/import` | Stops it. What was copied so far is gone. | `200` with `importing`. |
 | `DELETE /v1/models/{file}` | Deletes a model for good. | `200 {}`, also when it was gone already |
 
-A **model** is `{file, name, size_bytes, context_length, sha256, added_at, fit, message}`: `name` is what it calls itself, `context_length` the longest
-conversation it was made for in tokens, `added_at` when it came in milliseconds, `fit` whether it would fit into the memory now (`fits`, `tight`,
-`too large`, or `null` when that cannot be said), and `message` the same for a person, or what is wrong with the file.
+A **model** is `{file, name, size_bytes, context_length, sha256, added_at, fit, message, tasks}`: `name` is what it calls itself, `context_length` the longest
+conversation it was made for in tokens (`null` when one cannot talk to it: such a model cannot be used), `added_at` when it came in milliseconds, `fit` whether it would fit into the memory now (`fits`, `tight`,
+`too large`, or `null` when that cannot be said), and `message` the same for a person, or why one cannot talk to it, or what is wrong with the file. `tasks` is how it did with the five made-up
+tasks that every model gets once after it was loaded: `{asked, kept, right}`, that is, how many it was given, how many answers had the form that was asked for, and how many of them said what was
+wanted. It is `null` until it has had all of them.
 
 **`importing`** is `{phase, name, file, size_bytes, copied_bytes, compared, reason, message}`. `phase` is `idle`, `copying`, `done`, `failed` or
 `stopped`. There is never more than one at a time, so it has no id, and a page asks again every second while one is running. Once it is `done`,
@@ -252,7 +254,7 @@ conversation it was made for in tokens, `added_at` when it came in milliseconds,
 
 An `import` is refused (`422 model_refused`, with `reason` and `detail` as for the installer) for one of these reasons: the file is no model
 (`not-a-model`), of another version of the format (`other-version`), incomplete (`cut-off`) or `damaged`; it is only one part of a model (`one-part`) or
-of a kind the engine does not know (`other-kind`); a model of this file name is here (`already-there`); there is `no-room` on the disk; or the disc is
+belongs to one without being one, like the helpers that only make a larger model faster (`other-kind`); a model of this file name is here (`already-there`); there is `no-room` on the disk; or the disc is
 not what it was (`changed`, `no-disc`, `unreadable`, `other-format`). While one is being brought in, another cannot be (`409 model_store_busy`).
 
 ### Downloading a model

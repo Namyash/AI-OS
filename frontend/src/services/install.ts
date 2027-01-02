@@ -1,16 +1,10 @@
-import type { ApiClient, RequestOptions } from './api-client';
+import { type ApiClient, HELPER_TIMEOUT_MS, type RequestOptions } from './api-client';
 import { isRecord } from './guards';
 
 /**
  * The install wizard's side of the backend API (docs/architecture/INSTALL_WIZARD_DESIGN.md). Every reply is checked with a
  * guard because the backend is an external boundary; text that will be shown has a length limit.
  */
-
-/**
- * The backend passes these requests on to the install helper and may wait 15 s for it. Giving up earlier would throw away
- * an answer that is on its way, on a slow computer every time (tests/installer-contract.test.ts compares the two limits).
- */
-export const INSTALL_TIMEOUT_MS = 20_000;
 
 const MAX_TEXT_LENGTH = 2_000;
 const MAX_PROGRESS_ENTRIES = 64;
@@ -141,29 +135,29 @@ function isEmpty(value: unknown): value is Record<string, never> {
 
 /** Whether this is an installable live session (and, if so, how far the installation is). */
 export function fetchInstallState(client: ApiClient, signal?: AbortSignal): Promise<InstallState | NotAvailable> {
-  return client.get('/v1/install/state', isInstallProbe, { signal, timeoutMs: INSTALL_TIMEOUT_MS });
+  return client.get('/v1/install/state', isInstallProbe, { signal, timeoutMs: HELPER_TIMEOUT_MS });
 }
 
 export async function fetchDisks(client: ApiClient, options: RequestOptions = {}): Promise<Disk[]> {
-  return (await client.get('/v1/install/disks', isDiskList, { timeoutMs: INSTALL_TIMEOUT_MS, ...options })).disks;
+  return (await client.get('/v1/install/disks', isDiskList, { timeoutMs: HELPER_TIMEOUT_MS, ...options })).disks;
 }
 
 /** Starts the installation. Rejects with an ApiError whose `reason` and `detail` say why when the installer refuses. */
 export function startInstall(client: ApiClient, request: StartRequest): Promise<InstallState> {
-  return client.post('/v1/install', request, isInstallState, { timeoutMs: INSTALL_TIMEOUT_MS });
+  return client.post('/v1/install', request, isInstallState, { timeoutMs: HELPER_TIMEOUT_MS });
 }
 
 /** The recovery key, until the user confirms they have stored it. Never keep it beyond showing it. */
 export async function revealRecoveryKey(client: ApiClient): Promise<string> {
-  const options = { timeoutMs: INSTALL_TIMEOUT_MS };
+  const options = { timeoutMs: HELPER_TIMEOUT_MS };
   return (await client.post('/v1/install/recovery-key', undefined, isRecoveryKey, options)).recovery_key;
 }
 
 /** The user confirms they have stored the recovery key; it cannot be shown again. */
 export function acknowledgeRecoveryKey(client: ApiClient): Promise<InstallState> {
-  return client.post('/v1/install/acknowledge', undefined, isInstallState, { timeoutMs: INSTALL_TIMEOUT_MS });
+  return client.post('/v1/install/acknowledge', undefined, isInstallState, { timeoutMs: HELPER_TIMEOUT_MS });
 }
 
 export async function requestRestart(client: ApiClient): Promise<void> {
-  await client.post('/v1/install/reboot', undefined, isEmpty, { timeoutMs: INSTALL_TIMEOUT_MS });
+  await client.post('/v1/install/reboot', undefined, isEmpty, { timeoutMs: HELPER_TIMEOUT_MS });
 }

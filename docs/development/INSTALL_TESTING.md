@@ -34,9 +34,11 @@ person does:
 - **Keyboard.** QEMU's monitor socket takes `sendkey`, so the guest gets real key presses and the kiosk's browser handles them as it would
   from a person: it chooses the disk, names the account, types the passphrase twice and the disk's name, waits for the installation, shows
   the recovery key, confirms it and presses "Restart now".
-- **Screen.** `screendump` takes the guest's display and `tesseract` (in the QEMU image) reads it three ways (automatic layout, sparse text,
-  and an enlarged copy), because no one mode reads every page. Each step starts only when the text its page should show is on screen, and
-  fails, with what the screen did show, if it never appears: there are no guessed delays.
+- **Screen.** `screendump` takes the guest's display and `tesseract` (in the QEMU image) reads it four ways (automatic layout, sparse text,
+  and an enlarged copy, as it is and with its colours inverted), because no one mode reads every page. Each step starts only when the text its
+  page should show is on screen, and fails, with what the screen did show, if it never appears: there are no guessed delays. An installation
+  that failed ends the run at once, with the reason the page gives. The reader keeps to one processor: with the four threads it uses by
+  itself it took more of the computer than the guest, and needed three to eleven times the processor time for the same text.
 - **Console.** The guest forwards its journal to the serial console, so the installer helper's own log lines (`operation disks done`,
   `installation started on ...`, `installation succeeded`, `operation reboot done`) are what prove each request came from the page.
 - **Then** the installed disk is booted through BIOS and the test does what a person does at its first start: the unlock prompt is on the
@@ -49,7 +51,7 @@ person does:
   the first two cannot come in, tries the damaged one, which is refused after its checksum was compared, and brings the good one in.
 - **And talks to it.** The test uses the toy model, goes back, types a question and waits for its answer. The toy model has a single sentence, so a wrong word means a
   mistake on the way.
-- **And starts again.** `test_after_a_restart_the_model_and_the_conversation_are_still_there` boots the same disk once more, without the disc. The model has to be
+- **And starts again.** `test_after_a_restart_the_model_answers_again_and_the_conversation_is_still_there` boots the same disk once more, without the disc. The model has to be
   loaded again by itself and answer another question, and the conversation from before has to be in the list of the earlier ones.
 
 A screenshot of every page is kept in `%TEMP%/pai-e2e-wizard-shots/` (PNG); the pages that show the recovery key and the typed passphrase
@@ -70,8 +72,10 @@ python -m pytest tests/end_to_end/test_install_iso.py -m e2e -s
 
 Needs Docker and an ISO that contains the installer (`PAI_ISO` or the newest `dist/*.iso`; build with `bash os/build/build-iso.sh`).
 The first run builds the QEMU image (`tests/end_to_end/Dockerfile`, which now also holds `ovmf` and a `/disks` mount point). Expect
-tens of minutes; software emulation is about ten times slower again when the host is loaded. Keep the computer awake meanwhile: the time
-it sleeps counts against every time limit. `-s` shows the paths of the logs.
+tens of minutes; software emulation is about ten times slower again when the host is loaded. Keep the computer awake meanwhile, and the lid
+of a laptop open: the time it sleeps counts against every time limit. `-s` shows the paths of the logs.
+Two runs side by side need about 6 GB of memory. Where that is not free the computer moves memory to its disk and back all the time, and one
+run after the other is quicker.
 `PAI_INSTALL_ECHO=1` also prints the (scrubbed) consoles live.
 
 The fast tests (no Docker) for everything pure run with the normal suite:
@@ -123,6 +127,8 @@ Logs (latest of each replaces the previous, control characters made visible): `%
 | `root-encrypted FAILED` / `no-live-remnants FAILED` | The detail names what is wrong (a `pbkdf2` slot, a leftover package, an autologin drop-in); see `BOOT_TESTING.md`. |
 | `the system came up although every passphrase was wrong` | Serious: the disk booted without the right key. |
 | `inconclusive: ...` | The negative test did not get to try three passphrases; fix the boot first. |
+| `ERROR: stage <name>: '...' never appeared within ... s; the screen showed: ...` | A page did not come, or not with what has to stand on it. This is a finding about the image, and what the screen showed usually says why. When the emulator or Docker failed instead, the message begins with `cannot run the wizard test` or names an exit status, and says nothing about the image. |
+| `ERROR: stage recovery-key: '...' will not come; the screen shows: ...` | The installation failed, and the wizard says so: the reason follows after "did not finish". `pai-e2e-last-wizard.log` has every command of the installer with its time, `pai-e2e-wizard-shots/failed.png` the page. `... timed out after ... s` means that a command was ended by its limit (`installer/timeouts.py`): compare with the times in the log before it is taken for one that hangs. |
 | `TimeoutExpired` of a `docker` command after a negative number of seconds | The computer went to sleep during the test, and the time limit had passed when it woke up. This says nothing about the image: run the test again and keep the computer awake. |
 
 Leftovers: containers are named `pai-instharness-<step>-<pid>-<id>` and removed with `--rm` and by name on a timeout or Ctrl-C;

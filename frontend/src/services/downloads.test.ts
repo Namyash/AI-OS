@@ -2,9 +2,9 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { download, downloadRefusal, fileThere, repository, repositoryFiles } from '../test/downloads-fakes';
 import { hangingFetch, makeClient } from '../test/fakes';
 import { fakeModelStore } from '../test/models-fakes';
+import { HELPER_TIMEOUT_MS } from './api-client';
 import {
   continueDownload,
-  DOWNLOADS_TIMEOUT_MS,
   type DownloadRequest,
   FileChangedError,
   fetchDownload,
@@ -141,7 +141,7 @@ describe('how long the page waits', () => {
     vi.useFakeTimers();
     const settled = vi.fn();
     const asking = ask(makeClient(hangingFetch)).catch(settled);
-    await vi.advanceTimersByTimeAsync(DOWNLOADS_TIMEOUT_MS - 1);
+    await vi.advanceTimersByTimeAsync(HELPER_TIMEOUT_MS - 1);
     expect(settled).not.toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(1);
     await asking;

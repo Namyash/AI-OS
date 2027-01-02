@@ -658,6 +658,11 @@ def check_the_way_of_a_model() -> None:
 
 
 def check_what_is_refused() -> None:
+    asked = len(internet.hub.asked_for(CONTENT))
+    said = ask("start", **wanted(file="mtp-toy.gguf")).get("error") or {}
+    ok = said.get("reason") == "other-kind" and len(internet.hub.asked_for(CONTENT)) == asked
+    check("a file that only makes a larger model faster is not even begun", ok, said)
+
     file = wanted(sha256="ab" * 32)
     ask("start", **file)
     eventually(lambda: note()["phase"] == "failed", 30)

@@ -18,8 +18,8 @@ Three things to know before reading:
 | What works today? | It starts from its own image, installs itself on an encrypted disk, protects itself, and opens its own interface. You bring in or download an AI model and talk to it, on your own machine. |
 | What does not work yet? | The AI can only talk: it cannot open your files, start programs or remember anything beyond a conversation. Only one real model has been tried so far, a small one, and not in a virtual machine yet. What it says can be wrong. |
 | Phases finished | 1 of 8 (phase 0). Phase 1 lacks only the test in VirtualBox and VMware. |
-| How much is done? | 26 of 67 planned parts are finished, 10 are partly there, 31 are open. By effort that is roughly 25 % (an estimate). |
-| How many tasks? | 78 of 300 boxes are ticked. |
+| How much is done? | 27 of 68 planned parts are finished, 10 are partly there, 31 are open. By effort that is roughly 25 % (an estimate). |
+| How many tasks? | 81 of 300 boxes are ticked. |
 | What comes next? | The rest of phase 2: measure a larger real model, recommend one for each size of memory, and a lock for the screen. Then phase 3, in which the AI does things for you. The test in VirtualBox or VMware is still open; you decided to do it later. |
 
 ## How the boxes work
@@ -233,7 +233,7 @@ the processor should be switched on in its BIOS. (This paragraph is advice; we h
 ### 3.2 The files and programs
 
 - **VMware Workstation or VirtualBox**, to run the virtual machine.
-- **Our image**, one file of about 641 MB (`live-image-amd64.hybrid.iso`), with a second small file (`.sha256`) to check that it is complete. There is
+- **Our image**, one file of about 647 MB (`live-image-amd64.hybrid.iso`), with a second small file (`.sha256`) to check that it is complete. There is
   no public download yet; today it is built from this repository into the `dist` folder.
 
 Settings that protect you, before the first start: shared clipboard off, drag and drop off, shared folders off, no snapshots with memory. The exact
@@ -296,7 +296,7 @@ No knowledge of Linux, no command line, no account with us or anybody else, no s
 |---|---|---|---|---|---|---|---|
 | 0 | Architecture and feasibility | The design of everything | **Done** | 8 of 8 | none | 8 of 8 | ¼ |
 | 1 | Bootable Linux foundation | A secure system that installs itself | **Built and tested in the emulator.** Open: VirtualBox and VMware | 7 of 7 | 6 of 7 | 22 of 28 | 1 |
-| 2 | Local AI infrastructure | You can talk to an AI, offline | **You can talk to a model.** Open: which model to recommend, the lock of the screen | 8 of 8 | 6 of 9 | 40 of 50 | ¾ |
+| 2 | Local AI infrastructure | You can talk to an AI, offline | **You can talk to a model.** Open: which model to recommend, the lock of the screen | 9 of 9 | 7 of 9 | 43 of 50 | ¾ |
 | 3 | AI agent and tool execution | The AI does things for you, safely | Not started, designed | 0 of 9 | 0 of 8 | 0 of 48 | 1¼ |
 | 4 | Persistent AI memory | It remembers and knows your documents | Not started, designed | 0 of 9 | 0 of 9 | 0 of 41 | 1 |
 | 5 | Privacy and security hardening | Every protection complete | 3 parts done early, 3 partly | 3 of 9 | 0 of 8 | 6 of 44 | ¾ |
@@ -305,11 +305,11 @@ No knowledge of Linux, no command line, no account with us or anybody else, no s
 
 ### 4.2 How much is done, how much is left
 
-- **In parts:** 26 of 67 planned parts are finished, 10 are partly there, 31 are open.
+- **In parts:** 27 of 68 planned parts are finished, 10 are partly there, 31 are open.
 - **By effort:** roughly 25 % done, 75 % left. This comes from the sizes in the last column. They are estimates, not measurements, and the
   later phases are the hardest to estimate.
-- **In steps:** 47 steps are left: one in phase 1, the others in the phases 2 to 7.
-- **In tasks:** 78 of 300 boxes are ticked.
+- **In steps:** 46 steps are left: one in phase 1, the others in the phases 2 to 7.
+- **In tasks:** 81 of 300 boxes are ticked.
 - **No dates.** An honest date is not possible yet. Phases 0 and 1 lie between the first commit on 7 November 2026 and 25 December 2026, with breaks.
   After phase 2 there will be a better basis.
 
@@ -320,7 +320,7 @@ safe execution of tools, the risk list and the plan for phase 1.
 
 **Phase 1, the system:**
 
-- **The image.** Built with Debian's own tool in a container, 641 MB. It starts through its own menu on old (BIOS) and new (UEFI) machines.
+- **The image.** Built with Debian's own tool in a container, 647 MB. It starts through its own menu on old (BIOS) and new (UEFI) machines.
 - **The encrypted installation.** An installer of our own with 25 steps: it checks the disk, encrypts it (LUKS2), copies the system, makes a recovery
   key, installs the start program and checks the result. If anything fails it closes everything again. It refuses the disk you started from, disks in
   use and disks that are too small.
@@ -347,6 +347,8 @@ safe execution of tools, the risk list and the plan for phase 1.
   takes. An interrupted download goes on where it stopped, and the checksum is compared.
 - **Talking to it.** You choose a model, and type. The answer comes word by word and can be stopped. Conversations are kept on your disk, can be opened again and deleted. The model you
   used last is there again after a restart. If it crashes, it is loaded again. How 82 published models want a conversation to be written down was tried out with the real engine.
+- **What a model is able to do.** The system knows whether one can talk to a model at all, and gives every new one five small made-up tasks behind your back, such as "Wake me in 25 minutes". The page then says, for
+  example, "understood 4 of 5 test tasks". Your own question always goes first. An answer can be forced into a fixed form with every model, which phase 3 needs for its plans.
 - **A first real model.** Llama 3.2 with 1 billion weights was downloaded by the system's own service and talked to: the first word after 0.8 seconds, then about 10 words a second on 4 processors of a laptop, and 165 of 210 answers as they should be.
   It showed three delays that our own tiny model could not show, among them a minute and a half before every answer in a long conversation. All three are gone. It also showed that our own instruction to the model spoiled many answers; that has another wording now. And it makes things up now and then; the page says so.
 
@@ -354,15 +356,15 @@ safe execution of tools, the risk list and the plan for phase 1.
 
 | Test | Result |
 |---|---|
-| All tests that need no virtual machine, without internet, one command | 5,520 passed, 0 failed |
+| All tests that need no virtual machine, without internet, one command | 5,668 passed, 0 failed |
 | Lines and branches of the Python code that the tests run | 99 % |
 | The finished image in the emulator: start menu, installation with real key presses, automatic installation, start with BIOS and UEFI, wrong passphrase, the engine for AI models on a new and on an old processor, bringing in a model from a disc and talking to it, also after a restart | 14 of 14 passed |
 | The installer with the real disk programs | 42 checks passed |
 | The window with the real browser | 19 checks passed |
-| The engine, the store of the models, the download and the conversation in their real services, with crashes, bad files and attacks from the inside | 455 checks passed |
+| The engine, the store of the models, the download and the conversation in their real services, with crashes, bad files and attacks from the inside | 491 checks passed |
 | What we say about the memory of nine known models, against what they really used | 1 to 6 % above it, never below |
 | The same for 175 kinds of models, against the engine's own numbers | not below for 173; the other two are rare and named with the reason |
-| Breaking the code on purpose, to see whether a test notices | 941 of 941 noticed |
+| Breaking the code on purpose, to see whether a test notices | 1,053 of 1,053 noticed |
 
 **Not tested:** VirtualBox, VMware, real hardware, a real screen, a screen reader, a real AI model on the image.
 
@@ -420,12 +422,12 @@ phase 3 on complete tasks. For the AI itself there are two kinds: a **scripted s
 2. M7.2: let GitHub run the offline tests by itself with every push.
 3. M7.7: choose a licence for the project.
 4. M2.8: who is sitting at the computer.
-5. M2.6: what a model is able to do, tried once for each and stored with it.
-6. M3.1: the contract for tools, and the first tools, which only look.
-7. M3.2: the rules that decide what needs your permission.
-8. M3.3: tasks that are planned, checked and can be stopped.
-9. M3.4: a plan in a fixed form, which small models can keep to.
-10. M3.5: the tools that change files.
+5. M3.1: the contract for tools, and the first tools, which only look.
+6. M3.2: the rules that decide what needs your permission.
+7. M3.3: tasks that are planned, checked and can be stopped.
+8. M3.4: a plan in a fixed form, which small models can keep to.
+9. M3.5: the tools that change files.
+10. M3.6: the service with full rights, which installs programs.
 
 Whenever it suits you: install VirtualBox or VMware and walk through [HYPERVISORS.md](docs/installation/HYPERVISORS.md) once (step M1.6). Only you can do that, and it
 closes phase 1. The longer it waits, the more is built on a foundation that has only been seen in the emulator.
@@ -550,6 +552,7 @@ by word, and you can stop them.
 | Switching models | **done** | ten switches in a row leave nothing behind (M2.5) |
 | Interface for asking the model | **done** | answers arrive word by word and can be stopped; conversations are kept (M2.7) |
 | Check of memory and processor | **done** | says from a model file whether the model fits and how long a conversation may get (M2.2) |
+| What a model is able to do | **done** | whether one can talk to it, whether it keeps to a form and how many of five small tasks it understood (M2.6) |
 | Working without internet | **done** | tested without a network: bring in, load, ask, restart, ask again (M2.9) |
 
 ### How we build it
@@ -566,6 +569,8 @@ by word, and you can stop them.
 - **The service never starts programs itself.** It asks the engine through a private connection to load or unload a model. We had planned a small manager of our own
   for that; the engine turned out to have one.
 - **Any model can be exchanged.** The rest of the system talks to a common interface (`ModelProvider`), not to llama.cpp.
+- **An answer can be forced into a form**, with any model. Phase 3 needs that, so that a plan is something a program can read. Whether it is also a good plan is another matter, so every
+  model is tried once with five small tasks.
 - **The reasons** and everything else about the design: [LOCAL_AI_DESIGN.md](docs/architecture/LOCAL_AI_DESIGN.md).
 
 ### Steps
@@ -631,11 +636,11 @@ One large model at a time.
 
 #### M2.6 The layer for any model
 
-- [ ] Common interface `ModelProvider`: answer word by word, count tokens, load and unload are there; still missing: abilities, embed
+- [x] Common interface `ModelProvider`: load and unload, count, answer word by word or in a fixed form, and numbers for the meaning of a text (`embed`)
 - [x] Adapter for llama.cpp
 - [x] Scripted stand-in that always gives the same answers, for the tests
-- [ ] Each model is tried once: can it answer in a fixed form? The result is stored with the model (phase 3 needs it)
-- [ ] **Proof:** the same tests pass with the stand-in and with a real model (so far: the stand-in, the toy model in the real engine, and one small real model with the questions of its own)
+- [x] Each model is tried once: does it keep to a fixed form, and does it understand small tasks? The result is stored with the model (phase 3 needs it)
+- [x] **Proof:** the same tests pass with the stand-in and with real models: 19 checks with Llama 3.2 1B, which talks, and 6 with all-MiniLM-L6-v2, which turns texts into numbers
 
 #### M2.7 The conversation
 
@@ -682,7 +687,7 @@ will happen. There is a page with all tasks.
 |---|---|---|
 | Orchestrator (the conductor of a task) | open | the design with all steps |
 | Tool registry | open | the contract every tool must fulfil |
-| Planning | open | the design for answers in a fixed form |
+| Planning | open | answers in a fixed form, forced on any model (M2.6) |
 | Permissions | open | the four levels; database rules that refuse a dangerous step without approval |
 | File tools | open | |
 | System information tools | open | |
@@ -802,7 +807,7 @@ about you.
 | Memory of tasks | open | the tables (filled from phase 3 on) |
 | Working memory | open | a field for it in the task table |
 | Index of documents | open | the tables, with page and position for sources |
-| Calculating meaning (embeddings) | open | the design: also with llama.cpp |
+| Calculating meaning (embeddings) | open | the call for it, tried with the real engine and a small real model (M2.6); on the image there is no model and no process for it yet |
 | Search by meaning | open | the interface for it is designed |
 | Memory page | open | |
 
@@ -835,7 +840,7 @@ The complete design is in [MEMORY_ARCHITECTURE.md](docs/architecture/MEMORY_ARCH
 
 #### M4.3 Search by meaning
 
-- [ ] Small model that turns texts into numbers for their meaning, run by llama.cpp
+- [ ] Small model that turns texts into numbers for their meaning, run by llama.cpp in a process of its own beside the one you talk to
 - [ ] Common interface for the search
 - [ ] Measurement of both candidates with 10,000, 100,000 and 500,000 pieces of text: speed, memory, quality
 - [ ] The decision with its numbers is written down, and the chosen one is on the image

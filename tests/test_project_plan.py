@@ -53,6 +53,15 @@ def test_the_plan_was_read() -> None:
     assert sorted(headings) == sorted(heading for steps in STEPS.values() for heading in steps), "a step without boxes"
 
 
+def test_every_part_has_a_state_that_is_counted() -> None:
+    """A state in other words, like "nearly done", would drop out of all numbers without a sign."""
+    tables = re.findall(r"(?m)^\| Part \| State .*\n\|[-| ]+\n((?:\|.*\n)+)", PLAN)
+    rows = [row for table in tables for row in table.splitlines()]
+    assert len(rows) == sum(parts.total() for phase, parts in PARTS.items() if phase > 0), [
+        row for row in rows if not re.match(r"\|[^|]+\| \**(done|partly|open)\b", row)
+    ]
+
+
 def test_the_proof_is_the_last_box_of_every_step_and_is_ticked_last() -> None:
     for steps in STEPS.values():
         for heading, boxes in steps.items():

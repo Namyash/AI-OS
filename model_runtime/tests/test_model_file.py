@@ -303,6 +303,52 @@ def test_a_sound_file_that_is_of_no_use_is_refused_with_its_own_reason(raw: byte
     assert refusal(raw) == reason
 
 
+def with_layers(says: Mapping[str, Value], *layers: int) -> bytes:
+    """A file that says this about itself, with a table for each of these layers beside those that every model has."""
+    tables = [Weights(f"blk.{layer}.attn_norm.weight", (32,)) for layer in layers]
+    return model(VALUES | says, TABLE, *tables, Weights("output_norm.weight", (32,)))
+
+
+# Publishers put such a file beside a large model, which writes faster with it. It is much smaller than the model, says
+# that it is a model, and cannot be used alone.
+HELPERS: dict[str, bytes] = {
+    "all its layers only guess": with_layers({"llama.block_count": 4, "llama.nextn_predict_layers": 4}, 0, 1, 2, 3),
+    "the guessing layer of a model, without the others": with_layers(
+        {"llama.block_count": 33, "llama.nextn_predict_layers": 1}, 32
+    ),
+    "several of them": with_layers({"llama.block_count": 34, "llama.nextn_predict_layers": 2}, 32, 33),
+    "it names the layers of the model it is for": with_layers({"llama.target_layers": [2, 14, 25]}, 0, 1),
+}
+
+
+@pytest.mark.parametrize("what", HELPERS)
+def test_a_helper_that_only_makes_another_model_faster_is_no_model(what: str) -> None:
+    with pytest.raises(ModelFileError) as caught:
+        read(HELPERS[what])
+    assert (caught.value.reason, str(caught.value)) == ("other-kind", model_file.BELONGS_TO_A_MODEL)
+
+
+@pytest.mark.parametrize(
+    "says",
+    [
+        {},
+        {"llama.nextn_predict_layers": 0},
+        {"llama.nextn_predict_layers": 1},
+        {"llama.block_count": 3, "llama.nextn_predict_layers": 1},
+        {"llama.nextn_predict_layers": "one"},
+        {"llama.block_count": "three", "llama.nextn_predict_layers": 1},
+        {"other.nextn_predict_layers": 2, "other.target_layers": [1]},
+    ],
+    ids=str,
+)
+def test_a_model_that_has_all_its_layers_is_one_also_with_guessing_layers_of_its_own(says: dict[str, Value]) -> None:
+    assert read(with_layers(says, 0, 1, 2)).architecture == "llama"
+
+
+def test_a_model_without_guessing_layers_may_call_its_layers_what_it_likes() -> None:
+    assert read(with_layers({"llama.nextn_predict_layers": 0})).architecture == "llama"
+
+
 def test_a_model_that_says_it_has_one_part_is_a_whole_one() -> None:
     assert read(model(VALUES | {"split.count": 1, "general.type": "model"})).architecture == "llama"
 

@@ -31,6 +31,8 @@ from backend.llm.downloads import Downloads
 from backend.llm.library import Library
 from backend.llm.provider import ModelProvider
 from backend.llm.talk import Talk
+from backend.llm.trial import Trial
+from backend.llm.turn import Turn
 from backend.memory.conversations import Conversations
 from model_runtime.adapters.llama_cpp import LlamaCpp, at_socket
 
@@ -84,9 +86,10 @@ def create_app(
     store = models_helper or SocketHelper(settings.models_socket)
     downloads = Downloads(settings.downloads_state, settings.models_dir, store)
     library = Library(settings.models_dir, settings.database_path)
-    assistant = Assistant(engine, library, settings.database_path)
+    turn = Turn()
+    assistant = Assistant(engine, library, settings.database_path, when_ready=Trial(engine, library, turn).run)
     conversations = Conversations(settings.database_path)
-    talk = Talk(engine, assistant, conversations)
+    talk = Talk(engine, assistant, conversations, turn)
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:

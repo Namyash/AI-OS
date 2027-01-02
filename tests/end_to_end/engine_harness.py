@@ -13,6 +13,8 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
+from backend.core.helper import DEFAULT_TIMEOUT_SECONDS
+from backend.llm.tasks import TASKS
 from model_runtime.tests.toy_model import ANSWER, toy_model
 from tests.end_to_end.boot_harness import (
     HARNESS_DIR,
@@ -28,6 +30,7 @@ from tests.end_to_end.boot_harness import (
 )
 
 GUEST_SCRIPT = Path(__file__).with_name("engine_guest.py")
+MODEL = toy_model(more={"llama.context_length": 8192})  # room for the tasks with which the backend tries it
 IN_CONTAINER_DISKS = "/disks"
 # As for a normal start, but instead of the interface the machine starts the script and then switches itself off.
 KERNEL_ARGS = (
@@ -42,6 +45,8 @@ _FITS = re.compile(
     r"This computer: (?P<memory>\d+\.\d) GiB of memory, (?P<processors>\d+) processors(?P<slow>, an old [\w ]+)?, "
     r"(no graphics card|graphics: .+ \(not used\))\.\n"
 )
+
+FIRST_ANSWER = "seconds until the store gave its first answer"  # the store starts for it, and reads the drive
 
 # What the guest has to report. The parts for the processor depend on the processor; the test looks at them.
 EXPECTED: dict[str, object] = {
@@ -58,11 +63,15 @@ EXPECTED: dict[str, object] = {
     "reached from the engine": "[Errno 101] Network is unreachable",
     "network of the model": ["lo"],
     "reached from the model": "[Errno 101] Network is unreachable",
+    "discs that can be read": [[]],
+    # It keeps to the form, and writes down the first thing that fits, whatever it is asked.
+    "how the model did when it was tried": {"asked": len(TASKS), "kept": len(TASKS), "right": 0},
     "gate before anybody asks": [],
     "gate while somebody asks": [53, 443],
     "the name was asked for in the network": True,
     "a search without the internet": ["no-connection"],
     "gate afterwards": [],
+    "compiled again at every start": [],
     "failed services": [],
     "end": True,
 }
@@ -77,7 +86,7 @@ def write_disks(directory: Path) -> list[Path]:
     """The guest's /dev/vda and /dev/vdb."""
     script, model = directory / "script.img", directory / "model.img"
     script.write_bytes(disk_image(GUEST_SCRIPT.read_bytes(), b"\n"))
-    model.write_bytes(disk_image(toy_model(), b"\0"))
+    model.write_bytes(disk_image(MODEL, b"\0"))
     # The emulator runs under an account of its own, and a test's temporary folder is closed to everybody else.
     directory.chmod(0o755)
     for disk in (script, model):
@@ -133,6 +142,17 @@ def engine_problems(facts: Mapping[str, Any]) -> list[str]:
         elif facts[name] != expected:
             problems.append(f"{name}: {facts[name]!r} instead of {expected!r}")
     return problems
+
+
+def patience_problems(facts: Mapping[str, Any]) -> list[str]:
+    """Whether the backend would have waited for the first answer of the store, which has to start for it. If not, a
+    person on a computer as slow as this one would be told that the store does not answer."""
+    seconds = facts.get(FIRST_ANSWER)
+    if seconds is None:
+        return [f"{FIRST_ANSWER}: the guest did not report it"]
+    if seconds >= DEFAULT_TIMEOUT_SECONDS:
+        return [f"{FIRST_ANSWER}: {seconds}, and the backend waits for {DEFAULT_TIMEOUT_SECONDS:.0f}"]
+    return []
 
 
 def fit_problems(facts: Mapping[str, Any]) -> list[str]:

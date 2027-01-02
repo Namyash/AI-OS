@@ -10,6 +10,7 @@ Decides which model is loaded: does it fit into the memory (step M2.2), which on
 | `model_build.py` | What decides about its memory, for every kind of model the engine knows, as a few numbers |
 | `machine.py` | What this computer has: free memory, processor and its generation, graphics cards. Reads only `/sys`, which the locked-in backend may see |
 | `fit.py` | How much memory a model needs, whether that fits, and the longest conversation that does |
+| `purpose.py` | Whether one can talk to a model at all, or whether it was made for something else, as its file says |
 
 `python3 -m model_runtime.manager <model file>` gives the answer in words. How the calculation was checked against the engine: section 9 of the design note;
 to repeat it: `bash model_runtime/tests/integration/fit.sh`. Only Python's own library is used: the model store ([`../store`](../store/README.md)) uses this too, and reads files that come from strangers.

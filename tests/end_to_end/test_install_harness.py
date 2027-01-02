@@ -7,12 +7,14 @@ from __future__ import annotations
 import subprocess
 import sys
 import time
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
 
 from tests.end_to_end import boot_harness, install_harness
 from tests.end_to_end.boot_harness import BootConfig, BootEnvironmentError, ConfigError, StreamOutcome, stream_container
+from tests.end_to_end.container_wizard import STAGE_FAILED_EXIT_STATUS
 from tests.end_to_end.install_console import FirstOf, PromptTyper, Scrubber, UnlockFailedWatcher
 from tests.end_to_end.install_harness import (
     CONTAINER_PREFIX,
@@ -27,6 +29,7 @@ from tests.end_to_end.install_harness import (
     ENV_UEFI,
     InstallConfig,
     InstallSession,
+    StepResult,
     boot_disk_step_args,
     install_step_args,
     save_log,
@@ -501,6 +504,38 @@ def test_an_install_container_that_failed_to_start_is_an_environment_error(monke
     Docker(monkeypatch)
     with pytest.raises(BootEnvironmentError, match="status 125"), InstallSession("img:tag", config()) as session:
         session.install(Path("/data/live.iso"))
+
+
+@pytest.mark.parametrize(
+    ("label", "run"),
+    [
+        ("wizard", lambda session: session.drive_wizard(Path("/data/live.iso"))),
+        ("installed", lambda session: session.boot_installed_by_screen()),
+        ("again", lambda session: session.boot_installed_again()),
+        ("start-menu", lambda session: session.start_from_menu(Path("/data/live.iso"), "uefi")),
+    ],
+)
+def test_a_page_that_did_not_come_is_a_finding_about_the_system_and_the_console_is_kept(
+    label: str, run: Callable[[InstallSession], StepResult], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setattr(install_harness, "LOG_DIR", tmp_path)
+    console = f"[pai-e2e] {label}: ERROR: stage x: 'y' never appeared within 600 s; the screen showed: z\n"
+    StreamRecorder(monkeypatch, console, returncode=STAGE_FAILED_EXIT_STATUS)
+    Docker(monkeypatch)
+    with InstallSession("img:tag", config()) as session:
+        result = run(session)
+    assert any("the screen showed: z" in problem for problem in result.problems)
+    assert not any("by itself" in problem for problem in result.problems), "it did end by itself"
+    assert result.log == tmp_path / f"pai-e2e-last-{label}.log" and "never appeared" in result.log.read_text("utf-8")
+
+
+def test_a_tool_that_failed_on_the_way_through_the_pages_is_still_an_environment_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    StreamRecorder(monkeypatch, "[pai-e2e] installed: ERROR: the QEMU monitor closed\n", returncode=1)
+    Docker(monkeypatch)
+    with pytest.raises(BootEnvironmentError, match="monitor closed"), InstallSession("img:tag", config()) as session:
+        session.boot_installed_by_screen()
 
 
 def test_the_boot_step_types_the_passphrase_through_an_interactive_container(

@@ -27,8 +27,18 @@ LONGEST_NAME = 100
 MODEL_FILE = re.compile(rf"[A-Za-z0-9][A-Za-z0-9._-]{{0,{LONGEST_NAME - 1}}}{re.escape(ENDING)}")
 
 _USUAL_ENDING = re.compile(r"\.gguf?$", re.IGNORECASE)  # on the oldest kind of disc an ending has three letters
-# The engine passes over files with these names: they belong to a model, but are none (in the same file of its source).
-_COMPANIONS = re.compile(r"mmproj|^(?:mtp|dspark|dflash)(?:-|$)", re.IGNORECASE)
+# Under these names the engine expects what belongs to a model but is none: the part that looks at pictures, and helpers
+# that make a model faster (llama.cpp, common/download.cpp). In here it passes over such files (common/preset.cpp).
+_COMPANIONS = re.compile(r"mmproj|^(?:mtp|dspark|dflash|eagle3)(?:-|$)", re.IGNORECASE)
+
+
+def _called(path: str) -> str:
+    return _USUAL_ENDING.sub("", path.rpartition("/")[2])
+
+
+def is_companion(path: str) -> bool:
+    """Whether the name of this file says that it belongs to a model but is none."""
+    return _COMPANIONS.search(_called(path)) is not None
 
 
 def name_for(path: str) -> str:
@@ -37,7 +47,7 @@ def name_for(path: str) -> str:
     When something of the name has to change, it gets eight characters that belong to the old one: names that were
     different stay different, also where hardly a letter of them can be used.
     """
-    there = _USUAL_ENDING.sub("", path.rpartition("/")[2])
+    there = _called(path)
     name = re.sub(r"[^A-Za-z0-9._-]+", "-", there).replace(ENDING, "-gguf").strip("._-")
     name = _COMPANIONS.sub("model-", name)
     if name != there or not 1 <= len(name) <= LONGEST_NAME:

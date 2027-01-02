@@ -3,7 +3,8 @@
 First the reader, with real files of published models, and with every kind of model the engine knows. The engine's own
 test program writes a tiny one of each: our reader has to understand all of them. And the engine builds each kind in
 three sizes, up to that of a model with 7 billion weights, without taking the memory: what we calculate must not be
-below what it says it would take.
+below what it says it would take. With each of the tiny ones the engine also has to write two words: with those that say
+in their head that they cannot talk it must not be able to, and with all others it must.
 
 Then known models, in the real service with its cage. Each gets exactly as much memory as we say it needs. It has to be
 loaded, and to work through a conversation that fills everything the engine keeps. Then it gets a tenth less than it
@@ -15,11 +16,15 @@ table in docs/architecture/LOCAL_AI_DESIGN.md.
 
 from __future__ import annotations
 
+import http.client
 import json
 import re
 import runpy
+import socket
+import subprocess
 import sys
 from collections.abc import Mapping
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from functools import partial
 from pathlib import Path
@@ -27,9 +32,11 @@ from pathlib import Path
 from model_runtime.manager.fit import CONVERSATION, MIB, memory_needed
 from model_runtime.manager.model_build import FIRST_TABLE, ModelBuild
 from model_runtime.manager.model_file import TABLE_KINDS, ModelFileError, ModelHead, Value, read_head
+from model_runtime.manager.purpose import why_it_cannot_talk
 from model_runtime.tests.integration.in_container import (
     ENGINE,
     MODELS,
+    SHIPPED_UNITS,
     ask,
     check,
     eventually,
@@ -55,6 +62,9 @@ KNOWN_TO_NEED_MORE = {
     "t5-dense": "it translates and cannot be talked to; 20 MiB more than what is in reserve, in the largest size",
 }
 USUAL = ("Llama 3.2 1B", "Granite 4.0 H Micro")  # one that remembers the whole conversation, one that needs copies
+# The options of the service that concern a single model. An option can be harmless for most kinds and keep others from
+# being loaded: with --embeddings two of them end the engine.
+ABOUT_THE_ENGINE = ("--host", "--models-", "--no-models-")
 
 
 # ---------------------------------------------------------------------------------------------- every kind
@@ -87,6 +97,7 @@ def measured() -> dict[str, dict]:
 
 def check_the_files_of_every_kind() -> None:
     run(str(ENGINE.parent / "test-llama-archs"), "-o", str(MODELS))
+    check_which_of_them_can_talk(sorted(MODELS.iterdir()))
     # The weights of these are not packed. So here is one whose first table serves as the last one too, in each packing.
     values, weights = build(USUAL[0])
     for kind in WEIGHT_TYPES:
@@ -111,6 +122,56 @@ def check_the_files_of_every_kind() -> None:
     check("cross-check: a first table that serves twice can be in memory twice", theirs["first-table-Q4_K"] > file)
     for path in MODELS.iterdir():
         path.unlink()
+
+
+def options_of_the_image() -> list[str]:
+    unit = (SHIPPED_UNITS / "pai-llm.service").read_text(encoding="utf-8")
+    command = unit.partition("\nExecStart=")[2].replace("\\\n", " ").partition("\n")[0]
+    options = re.findall(r"--\S+(?: (?!--)\S+)?", command)
+    return [word for option in options if not option.startswith(ABOUT_THE_ENGINE) for word in option.split()]
+
+
+def writes(path: Path) -> bool | None:
+    """Whether the engine can write with this model, as it is started on the image; None when it does not load it."""
+    with socket.socket() as free:
+        free.bind(("127.0.0.1", 0))
+        port = free.getsockname()[1]
+    command = [str(ENGINE), "--model", str(path), "--port", str(port), "--threads", "1", *options_of_the_image()]
+    engine = subprocess.Popen(command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, cwd="/")  # noqa: S603
+
+    def asked(method: str, about: str, body: object = None) -> int:
+        connection = http.client.HTTPConnection("127.0.0.1", port, timeout=30)
+        try:
+            connection.request(method, about, json.dumps(body), {"Content-Type": "application/json"})
+            return connection.getresponse().status
+        except OSError:
+            return 0
+        finally:
+            connection.close()
+
+    try:
+        eventually(lambda: engine.poll() is not None or asked("GET", "/health") == 200, 60)
+        if engine.poll() is not None:
+            return None
+        return asked("POST", "/completion", {"prompt": [5, 6, 7, 8], "n_predict": 2, "temperature": 0}) == 200
+    finally:
+        engine.kill()
+        engine.wait()
+
+
+def check_which_of_them_can_talk(paths: list[Path]) -> None:
+    """These files have no dictionary, so the engine is asked with numbers instead of words."""
+    with ThreadPoolExecutor(8) as several:
+        found = dict(zip([path.stem for path in paths], several.map(writes, paths), strict=True))
+    we_say = {}
+    for path in paths:
+        with path.open("rb") as file:
+            we_say[path.stem] = why_it_cannot_talk(read_head(file)) == ""
+    not_loaded = [name for name, can in found.items() if can is None]
+    check("with the options of the image the engine loads every kind", not not_loaded, not_loaded or len(found))
+    wrong = {name: can for name, can in found.items() if can is not None and can != we_say[name]}
+    silent = [name for name, can in found.items() if can is False]
+    check("we know of every kind whether one can talk to it", not wrong and len(silent) > 2, wrong or silent)
 
 
 def head_with(settings: Mapping[str, int | list[int]]) -> ModelHead:

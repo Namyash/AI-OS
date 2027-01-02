@@ -1,0 +1,20 @@
+#!/bin/sh
+# Runs inside the image chroot at build time, after all our other hooks: compile every Python file, ours and the libraries.
+#
+# Python keeps what it has compiled beside the source, so that the next start is quicker. Our services may not write to the
+# system, so they cannot keep it, and without this they would compile all they need again at every start: that took two to
+# three times as long. What came with Debian's packages is not there any more: live-build deletes it to save some space
+# (its hook 9010-remove-python-pyc, which runs before ours).
+#
+# checked-hash: what is compiled carries a checksum of its source, and Python compares the two. So a source that is changed
+# later is never ignored, and a system that was copied is as quick as before, whatever time its files have.
+#
+# Test-only: PAI_HOOK_ROOT is a prefix for the folders, so tests/security/test_compiled_python.py can run this on a tree.
+set -eu
+umask 022
+ROOT="${PAI_HOOK_ROOT:-}"
+
+for folder in $(python3 -s -c 'import sys; print(*sys.path)') /opt/pai; do
+    [ -d "$ROOT$folder" ] || continue
+    python3 -m compileall -q --invalidation-mode checked-hash "$ROOT$folder"
+done

@@ -8,11 +8,12 @@ from __future__ import annotations
 
 import re
 
+from model_runtime.manager.model_file import BELONGS_TO_A_MODEL
+from model_runtime.store.folder import is_companion
+
 GIB = 1024**3
 
 _NUMBERED = re.compile(r"-\d{5}-of-(\d{5})\.gguf$", re.IGNORECASE)
-# The part of a model that looks at pictures has this in its name, wherever it is published.
-_FOR_PICTURES = "mmproj"
 
 
 def room_needed(size: int, here: int = 0) -> int:
@@ -25,8 +26,8 @@ def objection(file: str, size: int, room: int, here: int = 0) -> tuple[str, str]
     parts = _NUMBERED.search(file)
     if parts and int(parts[1]) > 1:
         return "one-part", "This is one of several parts of a model. The model is needed as one file."
-    if _FOR_PICTURES in file.rpartition("/")[2].lower():
-        return "other-kind", "This file belongs to a model but is not one."
+    if is_companion(file):
+        return "other-kind", BELONGS_TO_A_MODEL
     if (needed := room_needed(size, here)) > room:
         for_it = f"for a moment it takes {needed / GIB:.1f} GiB, and there are {max(0, room) / GIB:.1f} GiB for it"
         return "no-room", f"There is not enough room on the disk: {for_it}."

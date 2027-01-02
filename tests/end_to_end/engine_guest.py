@@ -1,6 +1,7 @@
 """Runs inside the booted image, as root: has the engine for AI models answer, tries to get out of its network, asks
 from inside the backend's sandbox whether the model fits into this machine, and watches the gate in the firewall while
-somebody asks for a download.
+somebody asks for a download. It also asks the model store what is in the drive, has the backend try the model, and
+looks whether Python has to compile anything when a service starts.
 
 engine_harness.py starts it by a word on the kernel line, straight from a disk; the toy model is on the next one.
 Nothing is added to the image, and this uses only what the image has. Every fact is one line on the console:
@@ -11,6 +12,7 @@ Nothing is added to the image, and this uses only what the image has. Every fact
 from __future__ import annotations
 
 import http.client
+import importlib.util
 import json
 import os
 import pwd
@@ -18,6 +20,7 @@ import re
 import shutil
 import socket
 import subprocess
+import sys
 import threading
 import time
 import traceback
@@ -101,18 +104,60 @@ def what_the_backend_says(model: Path) -> tuple[int, str]:
     return done.returncode, done.stdout + done.stderr
 
 
+def ask_the_backend(method: str, path: str, body: object = None) -> Any:
+    """As the window does it, with the token that the backend has published."""
+    address, token = (Path("/run/pai", name).read_text("ascii").strip() for name in ("endpoint", "token"))
+    connection = http.client.HTTPConnection(address.removeprefix("http://"), timeout=PATIENCE_S)
+    headers = {"Authorization": f"Bearer {token}", "Content-Type": "application/json"}
+    connection.request(method, path, None if body is None else json.dumps(body), headers)
+    return json.loads(connection.getresponse().read())
+
+
+def have_the_model_tried(file: str) -> None:
+    """The backend does it by itself after it has loaded a model for the first time. Then the page shows how it did."""
+    wait_until(lambda: ask_the_backend("GET", "/health").get("status") == "ok", "the backend does not answer")
+    ask_the_backend("POST", "/v1/assistant", {"file": file})
+
+    def tasks() -> object:
+        return {model["file"]: model["tasks"] for model in ask_the_backend("GET", "/v1/models")["models"]}[file]
+
+    wait_until(tasks, "the model is not tried")
+    report("how the model did when it was tried", tasks())
+
+
 def gate() -> list[int]:
     """The ports the firewall lets the download service use at this moment."""
     return sorted(map(int, re.findall(r"\b(53|443) timeout", run("nft", "-n", "list", "set", *GATE))))
 
 
-def search_the_hub() -> str:
-    """Ask for a list of models as the backend does it, and return why there is none. This machine has no internet."""
+def ask_the_service(name: str, op: str, **fields: object) -> dict[str, Any]:
+    """Ask one of the services that start with the first question, as the backend does it."""
     with socket.socket(socket.AF_UNIX) as connection:
         connection.settimeout(PATIENCE_S)
-        connection.connect("/run/pai-download.sock")
-        connection.sendall(b'{"op": "search", "words": "llama"}\n')
-        return str(json.loads(connection.makefile().readline()).get("error", {}).get("reason"))
+        connection.connect(f"/run/{name}.sock")
+        connection.sendall(json.dumps({"op": op, **fields}).encode() + b"\n")
+        return dict(json.loads(connection.makefile().readline()))
+
+
+def search_the_hub() -> str:
+    """Why there is no list of models: this machine has no internet."""
+    return str(ask_the_service("pai-download", "search", words="llama").get("error", {}).get("reason"))
+
+
+def look_into_the_drive() -> None:
+    """The medium this system was started from is a disc as well, one without a model."""
+    run("systemctl", "start", "pai-models.socket")
+    began = time.monotonic()
+    discs = ask_the_service("pai-models", "discs")["result"]["discs"]
+    report("seconds until the store gave its first answer", round(time.monotonic() - began, 1))
+    report("discs that can be read", [disc["models"] for disc in discs if disc["reason"] is None])
+
+
+def not_compiled() -> list[str]:
+    """Some of the Python files that are compiled again whenever something that needs them starts."""
+    sources = {file for folder in (*sys.path, "/opt/pai") for file in Path(folder).rglob("*.py")}
+    assert any(file.is_relative_to("/opt/pai") for file in sources), "there must be something to look at"
+    return sorted(str(file) for file in sources if not os.path.exists(importlib.util.cache_from_source(file)))[:5]
 
 
 def packets(card: socket.socket) -> Iterator[bytes]:
@@ -206,7 +251,10 @@ def look() -> None:
     for name, pid in {"the engine": engine, "the model": loaded}.items():
         report(f"network of {name}", in_network_of(pid, lambda: [link for _, link in socket.if_nameindex()]))
         report(f"reached from {name}", in_network_of(pid, reached))
+    look_into_the_drive()
+    have_the_model_tried(model.name)
     watch_the_gate()
+    report("compiled again at every start", not_compiled())
     report("failed services", run("systemctl", "--failed", "--plain", "--no-legend").splitlines())
 
 

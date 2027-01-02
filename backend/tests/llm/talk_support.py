@@ -10,6 +10,8 @@ from backend.database import migrate
 from backend.llm.assistant import Assistant, InUse
 from backend.llm.library import Library
 from backend.llm.talk import Talk
+from backend.llm.trial import Trial
+from backend.llm.turn import Turn
 from backend.memory.conversations import Conversations
 from backend.tests.llm.scripted_engine import HANG_TIMEOUT, ScriptedEngine
 from model_runtime.manager.machine import Machine
@@ -20,9 +22,10 @@ TOY = toy_model()
 
 
 class Place:
-    def __init__(self, base: Path, *models: str) -> None:
-        self.folder, self.database = base / "models", base / "pai.sqlite3"
-        self.folder.mkdir()
+    def __init__(self, base: Path, *models: str, tries_them: bool = False) -> None:
+        """``tries_them``: whether every model is given its tasks once it is loaded."""
+        self.folder, self.database, self.tries_them = base / "models", base / "pai.sqlite3", tries_them
+        self.folder.mkdir(parents=True)
         connection = migrate.connect(self.database)
         migrate.apply_migrations(connection)
         connection.close()
@@ -38,9 +41,16 @@ class Place:
 
     def restart(self) -> None:
         """As after a restart of the backend: only the database and the engine remember anything."""
-        self.assistant = Assistant(self.engine, self.library, self.database, pause=lambda _seconds: time.sleep(0.001))
+        self.turn = Turn()
+        self.assistant = Assistant(
+            self.engine,
+            self.library,
+            self.database,
+            when_ready=Trial(self.engine, self.library, self.turn).run if self.tries_them else lambda _model: None,
+            pause=lambda _seconds: time.sleep(0.001),
+        )
         self.conversations = Conversations(self.database)
-        self.talk = Talk(self.engine, self.assistant, self.conversations)
+        self.talk = Talk(self.engine, self.assistant, self.conversations, self.turn)
 
     def use(self, name: str) -> InUse:
         self.assistant.use(f"{name}.gguf")

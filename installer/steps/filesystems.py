@@ -76,7 +76,7 @@ def unmount(ctx: InstallContext, path: str) -> None:
             return
         # --recursive handles the submounts of a rbind (/dev/pts); the binds are made --make-rslave, so this cannot
         # propagate an unmount into the live system.
-        ctx.cmd.run(["umount", "--recursive", path], timeout=timeouts.QUICK, check=False)
+        ctx.cmd.run(["umount", "--recursive", path], timeout=timeouts.RELEASE, check=False)
         if not is_mounted(ctx, path):
             return
         if attempt + 1 < _UNMOUNT_ATTEMPTS:

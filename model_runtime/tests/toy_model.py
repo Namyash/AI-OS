@@ -12,16 +12,21 @@ from __future__ import annotations
 
 import sys
 from array import array
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from pathlib import Path
 
-from model_runtime.tests.model_writer import Weights, model_bytes
+from model_runtime.tests.model_writer import Value, Weights, model_bytes
 
 ANSWER = "Hello, I am the toy model."
 # Rendered by the engine for every conversation. It ends in the token after which the answer begins.
 CHAT_TEMPLATE = "{% for m in messages %}{{ m['role'] }}: {{ m['content'] }}\n{% endfor %}assistant:"
+# With this in its head the same model is one that turns texts into numbers. Every token has a direction of its own, so
+# a row says how often each letter is in the text.
+GIVES_NUMBERS = {"llama.pooling_type": 1}
 CONTEXT_LENGTH = 512
 LAYERS, HEADS, FEED_FORWARD = 1, 2, 32
+# And with this it is a helper that only guesses for a larger model: it has no other layers.
+ONLY_GUESSES = {"llama.nextn_predict_layers": LAYERS}
 # What the format calls the kinds of tokens.
 NORMAL, UNKNOWN, CONTROL, BYTE = 1, 2, 3, 6
 
@@ -48,8 +53,8 @@ def _table(name: str, shape: tuple[int, ...], ones: Iterable[tuple[int, int]] = 
     return Weights(name, shape, data=numbers.tobytes())
 
 
-def toy_model(rules: str = CHAT_TEMPLATE) -> bytes:
-    """The bytes of the model file."""
+def toy_model(rules: str = CHAT_TEMPLATE, more: Mapping[str, Value] | None = None) -> bytes:
+    """The bytes of the model file. ``more``: what its head says besides."""
     tokens = _vocabulary()
     names = [text for text, _ in tokens]
     # Every token is a direction of its own, so the width is the size of the vocabulary, rounded up to fit the heads.
@@ -74,6 +79,7 @@ def toy_model(rules: str = CHAT_TEMPLATE) -> bytes:
         "tokenizer.ggml.bos_token_id": names.index("<s>"),
         "tokenizer.ggml.eos_token_id": names.index("</s>"),
         "tokenizer.chat_template": rules,
+        **(more or {}),
     }
 
     def flat(name: str) -> Weights:

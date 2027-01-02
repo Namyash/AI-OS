@@ -18,7 +18,10 @@ from pathlib import Path
 from time import monotonic
 from typing import Any, Protocol
 
-DEFAULT_TIMEOUT_SECONDS = 15.0  # for a whole exchange: connecting, sending and the complete answer
+# For a whole exchange: connecting, sending and the complete answer. It is there to end a wait that would last for ever,
+# and has to be far above what a slow computer needs: the first question also starts the helper, a disc has to spin up
+# before it can be read, and a helper answers one question after the other. (systemd gives a start 90 s as well.)
+DEFAULT_TIMEOUT_SECONDS = 90.0
 # What a helper can answer is a few kilobytes (lists of disks or models); anything near this is not a helper.
 MAX_ANSWER_BYTES = 256 * 1024
 

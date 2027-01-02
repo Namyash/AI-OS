@@ -10,21 +10,24 @@ from pathlib import Path
 
 import pytest
 
+from backend.core.helper import DEFAULT_TIMEOUT_SECONDS
 from model_runtime.manager.__main__ import describe
 from model_runtime.manager.fit import judge
 from model_runtime.manager.machine import Machine
 from model_runtime.manager.model_build import ModelBuild
 from model_runtime.manager.model_file import read_head
-from model_runtime.tests.toy_model import toy_model
 from tests.end_to_end import container_boot, engine_harness
 from tests.end_to_end.boot_harness import BootConfig
 from tests.end_to_end.engine_harness import (
     EXPECTED,
+    FIRST_ANSWER,
     GIB,
     KERNEL_ARGS,
+    MODEL,
     SECTOR_BYTES,
     engine_problems,
     fit_problems,
+    patience_problems,
     read_facts,
 )
 
@@ -68,9 +71,17 @@ def test_a_line_that_was_cut_in_two_is_not_guessed() -> None:
     assert engine_problems(read_facts(cut)) == ["answer: the guest did not report it"]
 
 
+def test_a_first_answer_for_which_the_backend_would_not_wait_is_a_failure() -> None:
+    assert patience_problems(read_facts(console({FIRST_ANSWER: DEFAULT_TIMEOUT_SECONDS - 0.1}))) == []
+    (late,) = patience_problems(read_facts(console({FIRST_ANSWER: DEFAULT_TIMEOUT_SECONDS})))
+    assert late.endswith(f"{DEFAULT_TIMEOUT_SECONDS}, and the backend waits for {DEFAULT_TIMEOUT_SECONDS:.0f}")
+    assert patience_problems({}) == [f"{FIRST_ANSWER}: the guest did not report it"]
+    assert f'report("{FIRST_ANSWER}", ' in engine_harness.GUEST_SCRIPT.read_text(encoding="utf-8")
+
+
 def fit_facts(machine: Machine, *, fast: bool = True, status: int = 0) -> dict[str, object]:
     """What the guest reports when the backend's code gives its real answer about the toy model."""
-    answer = judge(ModelBuild.of(read_head(io.BytesIO(toy_model()))), machine).in_words("toy")
+    answer = judge(ModelBuild.of(read_head(io.BytesIO(MODEL))), machine).in_words("toy")
     return {
         "does the model fit": [status, f"{answer}\n{describe(machine)}\n"],
         "memory of the machine": machine.memory,
@@ -114,7 +125,7 @@ def test_the_disks_are_whole_sectors_and_start_with_what_they_carry(tmp_path: Pa
     source = engine_harness.GUEST_SCRIPT.read_bytes()
     assert script.read_bytes().startswith(source)
     compile(script.read_bytes(), "the disk as python reads it", "exec")  # the filler must not break the script
-    assert model.read_bytes().startswith(toy_model())
+    assert model.read_bytes().startswith(MODEL)
 
 
 @pytest.mark.skipif(os.name != "posix", reason="POSIX file modes")

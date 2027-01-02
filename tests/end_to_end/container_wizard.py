@@ -65,7 +65,12 @@ TARGET_DISK_NAME = "vda"
 KEY_DELAY_S = 0.25  # between key presses: the emulated keyboard controller and the guest are slow
 SCREEN_POLL_S = 6.0
 MONITOR_CONNECT_TIMEOUT_S = 60.0
+READING_TIMEOUT_S = 600.0  # of one picture; the longest seen took 106 s, on a computer that was short of memory
 PROMPT = b"(qemu) "
+
+# How the driver ends when the screen did not show what it had to. That says something about the system that was
+# started; every other failing status says that the tools around it did not work.
+STAGE_FAILED_EXIT_STATUS = 4
 
 # ---------------------------------------------------------------------------------------------------------------- keys
 
@@ -262,7 +267,12 @@ def read_screen(monitor: HmpMonitor, *, run: Callable[[Sequence[str]], str] | No
 
 
 def _tesseract(argv: Sequence[str]) -> str:
-    done = subprocess.run(list(argv), capture_output=True, text=True, check=False, timeout=120)  # noqa: S603
+    # One thread. With its usual four it needs three to eleven times the processor time for the same text (measured),
+    # and took more of the computer than the guest it looks at.
+    environment = {**os.environ, "OMP_THREAD_LIMIT": "1"}
+    done = subprocess.run(  # noqa: S603
+        list(argv), capture_output=True, text=True, check=False, timeout=READING_TIMEOUT_S, env=environment
+    )
     if done.returncode != 0:
         raise RuntimeError(f"tesseract failed: {done.stderr.strip()[-200:]}")
     return done.stdout
@@ -299,14 +309,20 @@ class Driver:
             self.press(name)
             self.sleep(self.key_delay_s)
 
-    def wait_for(self, phrase: str, timeout_s: float, *, stage: str, sensitive: bool = False) -> bytes:
-        """Block until ``phrase`` is on screen and return that screenshot; StageError after ``timeout_s``."""
+    def wait_for(
+        self, phrase: str, timeout_s: float, *, stage: str, sensitive: bool = False, unless: str = ""
+    ) -> bytes:
+        """Block until ``phrase`` is on screen and return that screenshot; StageError after ``timeout_s``, or as soon as
+        ``unless`` is on screen: the text of a page after which ``phrase`` cannot come any more."""
         deadline = self.clock() + timeout_s
         seen = ""
         while True:
             seen, image = self.screen()
             if phrase_present(seen, phrase):
                 return image
+            if unless and phrase_present(seen, unless):
+                self.save("failed", image)
+                raise StageError(f"stage {stage}: {phrase!r} will not come; the screen shows: {normalise(seen)[:600]}")
             if self.clock() >= deadline:
                 shown = (
                     "(not shown: it may hold a secret)" if sensitive else normalise(seen)[:400] or "(nothing readable)"
@@ -320,6 +336,7 @@ class Driver:
 # The first page of a machine that was just started: its whole boot, then the kiosk's start with all its limits.
 FIRST_PAGE_TIMEOUT_S = 2400.0
 FIRST_STEP_LABEL = "Checking the chosen disk"  # what the progress page calls the installer's first step
+INSTALLATION_FAILED = "The last installation did not finish"  # said above the list of disks, with the reason after it
 STEPS_VISIBLE_TIMEOUT_S = 180.0  # the encryption, which keeps every processor busy, takes about as long in the emulator
 
 
@@ -330,12 +347,19 @@ class Stage:
     act: Callable[[Driver], None]
     timeout_s: float = 600.0
     keep_screenshot: bool = True  # False for the page that shows the recovery key
+    unless: str = ""  # the text of a page after which this one cannot come any more; that page must hold no secret
 
 
 def run_stages(stages: Sequence[Stage], driver: Driver, prefix: str = "") -> None:
     for number, stage in enumerate(stages, start=1):
         driver.say(f"[pai-e2e] wizard: waiting for stage {stage.name!r} ({stage.heading!r})")
-        image = driver.wait_for(stage.heading, stage.timeout_s, stage=stage.name, sensitive=not stage.keep_screenshot)
+        image = driver.wait_for(
+            stage.heading,
+            stage.timeout_s,
+            stage=stage.name,
+            sensitive=not stage.keep_screenshot,
+            unless=stage.unless,
+        )
         if stage.keep_screenshot:
             driver.save(f"{prefix}{number:02d}-{stage.name}", image)
         driver.say(f"[pai-e2e] wizard: stage {stage.name!r} is on screen")
@@ -399,6 +423,7 @@ def wizard_stages(
             keep_the_key,
             timeout_s=install_timeout_s,
             keep_screenshot=False,
+            unless=INSTALLATION_FAILED,
         ),
         # Text only this page has. "Installed" alone is also in the recovery key page's heading, which would be found at
         # once, photographed and acted on while that page is still up.
@@ -549,6 +574,12 @@ def _pass_console_through(process: subprocess.Popen[bytes]) -> threading.Thread:
     return thread
 
 
+def failed(label: str, error: Exception) -> int:
+    """Says on the console what went wrong, and gives the exit status for it."""
+    print(f"[pai-e2e] {label}: ERROR: {error}", flush=True)
+    return STAGE_FAILED_EXIT_STATUS if isinstance(error, StageError) else 1
+
+
 def run_wizard(args: argparse.Namespace) -> int:
     settings = json.loads(WIZARD_INPUT.read_text(encoding="utf-8"))
     boot_files = _boot.select_boot_files(_boot.list_iso_files(args.iso))
@@ -584,14 +615,12 @@ def run_wizard(args: argparse.Namespace) -> int:
         try:
             process.wait(timeout=300)
         except subprocess.TimeoutExpired:
-            print("[pai-e2e] wizard: ERROR: the guest did not restart after 'Restart now'", flush=True)
-            return 1
+            raise StageError("the guest did not restart after 'Restart now'") from None
         console.join(10)
         print("[pai-e2e] wizard: done", flush=True)
         return 0
     except (StageError, RuntimeError, OSError, ValueError) as error:
-        print(f"[pai-e2e] wizard: ERROR: {error}", flush=True)
-        return 1
+        return failed("wizard", error)
     finally:
         if process.poll() is None:
             process.kill()
@@ -619,8 +648,7 @@ def drive_to_the_last_page(label: str, command: Sequence[str], stages: Sequence[
         print(f"[pai-e2e] {label}: done", flush=True)
         return 0
     except (StageError, RuntimeError, OSError, ValueError, subprocess.TimeoutExpired) as error:
-        print(f"[pai-e2e] {label}: ERROR: {error}", flush=True)
-        return 1
+        return failed(label, error)
     finally:
         if process.poll() is None:
             process.kill()

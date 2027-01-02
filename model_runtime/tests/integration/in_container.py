@@ -390,7 +390,9 @@ def check_crashes() -> None:
 
 def check_running_out_of_memory() -> None:
     ask("/models/unload", {"model": "toy"})
-    eventually(lambda: status_of("toy") == "unloaded" and model_process() is None)
+    # It was killed a moment ago. Until it is back, which takes long on a busy computer, nobody knows how much it uses.
+    is_back = eventually(lambda: status_of("toy") == "unloaded" and show("MemoryCurrent").isdigit(), 60)
+    check("the engine is there with nothing loaded", is_back and eventually(lambda: model_process() is None))
     engine, idle = engine_process(), int(show("MemoryCurrent"))
     run("systemctl", "set-property", "--runtime", "pai-llm", f"MemoryMax={idle + 5_000_000}")
     outcome = load("toy")

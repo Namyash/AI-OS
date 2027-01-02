@@ -27,7 +27,7 @@ row for every rule, and fails when a new table or `CHECK` has none).
 | Area | Tables | Notes |
 |---|---|---|
 | Identity & config | `users`, `app_settings`, `user_permissions`, `projects` | `app_settings.user_id NULL` = system-wide; uniqueness enforced per scope. |
-| Models | `model_configs` | Local models have one row for each file in the folder of the model store (`runtime` `llama.cpp`, `source` the file's name). The folder decides which models there are; `backend/llm/library.py` brings the rows in step with it whenever the list is asked for. Cloud configs require `disclosure_ack_at`. |
+| Models | `model_configs` | Local models have one row for each file in the folder of the model store (`runtime` `llama.cpp`, `source` the file's name). The folder decides which models there are; `backend/llm/library.py` brings the rows in step with it whenever the list is asked for. `capabilities_json` holds how a model did when it was tried: `{"tasks": {"edition", "asked", "kept", "right"}}` (`backend/llm/tasks.py`). Cloud configs require `disclosure_ack_at`. |
 | Episodic memory | `conversations`, `messages`, `messages_fts` | `messages.model_name` snapshots the model used. Written by `backend/memory/conversations.py`. Until there is a sign-in, all conversations belong to one user, `owner`. |
 | Task memory | `tasks`, `task_steps`, `tool_executions`, `approvals` | Plan, working state, per-step status, exact tool args and results. |
 | Semantic memory | `memories`, `memory_sources`, `memories_fts`, `memory_embeddings` | Provenance (`origin`), confidence, review status, supersession. |

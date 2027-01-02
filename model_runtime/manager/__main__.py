@@ -1,4 +1,4 @@
-"""Says whether a model fits into this computer.
+"""Says whether a model fits into this computer. Of one that nobody can talk to it says that instead.
 
 usage: python3 -m model_runtime.manager <model file>
 
@@ -16,6 +16,7 @@ from model_runtime.manager.fit import GIB, judge
 from model_runtime.manager.machine import FAST_GENERATION, Machine, MachineError, read_machine
 from model_runtime.manager.model_build import ModelBuild
 from model_runtime.manager.model_file import ModelFileError, read_head
+from model_runtime.manager.purpose import why_it_cannot_talk
 
 
 def describe(machine: Machine) -> str:
@@ -31,12 +32,12 @@ def main(arguments: Sequence[str]) -> int:
     path = Path(arguments[0])
     try:
         with path.open("rb") as file:
-            model = ModelBuild.of(read_head(file))
-        machine = read_machine()
+            head = read_head(file)
+        model, machine = ModelBuild.of(head), read_machine()
     except (ModelFileError, MachineError, OSError) as error:
         print(error, file=sys.stderr)
         return 1
-    print(judge(model, machine).in_words(path.stem))
+    print(why_it_cannot_talk(head) or judge(model, machine).in_words(path.stem))
     print(describe(machine))
     return 0
 

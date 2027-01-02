@@ -6,10 +6,14 @@ from __future__ import annotations
 import argparse
 import io
 import json
+import os
 import socket
 import struct
+import subprocess
+import sys
 import zlib
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 
@@ -340,8 +344,28 @@ def test_every_text_the_driver_waits_for_is_in_the_interface() -> None:
     )
     awaited = [page.heading for page in pages]
     awaited += ["Backend connected", "written the recovery key down", wizard.FIRST_STEP_LABEL]
-    assert len(files) > 20 and len(awaited) > 11
+    awaited += [wizard.INSTALLATION_FAILED]
+    assert len(files) > 20 and len(awaited) > 12
     assert [text for text in awaited if normalise(text) not in interface] == []
+
+
+def test_an_installation_that_failed_ends_the_run_at_once_with_what_the_page_says() -> None:
+    """The page after it will never come. Without this the run would wait for it as long as an installation may take."""
+    failed = f"Choose the disk to install on {wizard.INSTALLATION_FAILED}. step close failed: umount timed out"
+    script = Scripted("Installing Locking the new disk (step 24 of 25)", failed)
+
+    with pytest.raises(StageError, match="step close failed umount timed out"):
+        run_stages([stage_named("recovery-key")], script.driver())
+
+    assert script.looks == 2 and script.pressed == []
+    assert script.saved == ["failed"], "a picture of it is kept"
+
+
+def test_an_installation_that_goes_on_is_not_taken_for_one_that_failed() -> None:
+    going_on = "Installing Do not turn the computer off. This takes a while. Checking the result (step 23 of 25)"
+    script = Scripted(going_on, going_on, "Installed. Keep the recovery key.", "I have written the recovery key down")
+    run_stages([stage_named("recovery-key")], script.driver())
+    assert script.saved == []
 
 
 def test_the_installation_may_take_as_long_as_the_run_allows() -> None:
@@ -460,6 +484,19 @@ def test_the_screen_is_read_four_ways_and_the_readings_are_joined(
     assert all(argv[:3] == ["tesseract", (tmp_path / "screen.ppm").as_posix(), "stdout"] for argv, _ in calls)
 
 
+def test_the_reader_keeps_to_one_processor_and_leaves_the_others_to_the_guest(monkeypatch: pytest.MonkeyPatch) -> None:
+    started: list[dict[str, str]] = []
+
+    def run(argv, **options):
+        started.append(options["env"])
+        return subprocess.CompletedProcess(argv, 0, "what it read", "")
+
+    monkeypatch.setenv("PATH", "/usr/bin")
+    monkeypatch.setattr(wizard.subprocess, "run", run)
+    assert wizard._tesseract(["tesseract", "screen.ppm", "stdout"]) == "what it read"
+    assert started == [{**os.environ, "OMP_THREAD_LIMIT": "1"}]
+
+
 # ------------------------------------------------------------------------------------ the medium's own start menu
 def test_enter_is_pressed_at_the_menu_and_the_installer_is_waited_for() -> None:
     stages = wizard.start_menu_stages(boot_timeout_s=1234)
@@ -495,6 +532,28 @@ def test_the_medium_is_started_with_the_firmware_that_was_asked_for(
     assert (label, stages[-1].timeout_s) == ("start-menu", 99.0)
     assert sum("if=pflash" in word for word in command) == flash_drives
     assert any(word.startswith("file=/live.iso,media=cdrom") for word in command)
+
+
+@pytest.mark.parametrize(
+    ("error", "status"),
+    [
+        (StageError("stage x: the page did not come"), wizard.STAGE_FAILED_EXIT_STATUS),
+        (RuntimeError("the QEMU monitor closed"), 1),
+        (OSError("no space left"), 1),
+    ],
+)
+def test_a_page_that_did_not_come_has_an_exit_status_of_its_own(
+    error: Exception, status: int, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capfd: pytest.CaptureFixture[str]
+) -> None:
+    def fail(*_: object) -> None:
+        raise error
+
+    monkeypatch.setattr(wizard, "SHOTS_DIR", tmp_path)
+    monkeypatch.setattr(wizard, "HmpMonitor", Mock())
+    monkeypatch.setattr(wizard, "run_stages", fail)
+    assert wizard.drive_to_the_last_page("installed", [sys.executable, "-c", ""], []) == status
+    assert f"[pai-e2e] installed: ERROR: {error}" in capfd.readouterr().out
+    assert status not in (0, 125, 126, 127, 137), "those are of a good end, and of docker"
 
 
 def test_the_first_page_may_take_longer_than_the_kiosk_itself_waits() -> None:

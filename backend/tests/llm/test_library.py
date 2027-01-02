@@ -13,9 +13,11 @@ import pytest
 from backend.database import migrate
 from backend.llm import library as module
 from backend.llm.library import Library
+from backend.llm.tasks import Tried
 from model_runtime.manager.checksum_list import LIST, write_list
 from model_runtime.manager.machine import Machine, MachineError
-from model_runtime.tests.toy_model import toy_model
+from model_runtime.manager.model_file import BELONGS_TO_A_MODEL
+from model_runtime.tests.toy_model import GIVES_NUMBERS, ONLY_GUESSES, toy_model
 
 GIB = 1024**3
 TOY = toy_model()
@@ -72,6 +74,37 @@ def test_a_model_is_listed_with_what_it_says_whether_it_fits_and_its_checksum(pl
     assert place.rows("name, runtime, source, sha256, context_length, created_at, is_cloud") == [
         ("Toy model", "llama.cpp", "toy.gguf", SUM, 512, 1_000_000, 0)
     ]
+
+
+def test_a_model_one_cannot_talk_to_says_so_and_is_kept_like_every_other(place: Place) -> None:
+    """The engine loads it as well, so the person would only find out from an answer that never comes."""
+    place.put("numbers.gguf", toy_model(more=GIVES_NUMBERS))
+    place.note(numbers=SUM)
+    (model,) = place.library.models()
+    assert (model.name, model.fit, model.context_length, model.sha256) == ("Toy model", None, None, SUM)
+    assert model.message.startswith("This model does not talk. It turns texts into numbers")
+    assert place.rows() == [("numbers.gguf", SUM, 1_000_000)]
+
+
+def test_a_helper_that_was_taken_for_a_model_before_says_what_it_is(place: Place) -> None:
+    """Such files came in as models once. Nothing can be done with them but to delete them."""
+    place.put("model-toy.gguf", toy_model(more=ONLY_GUESSES))
+    (helper,) = place.library.models()
+    assert (helper.file, helper.fit, helper.context_length) == ("model-toy.gguf", None, None)
+    assert helper.message == BELONGS_TO_A_MODEL
+
+
+def test_how_a_model_did_belongs_to_its_file(place: Place) -> None:
+    place.put("toy.gguf")
+    place.put("other.gguf")
+    assert [model.tried for model in place.library.models()] == [Tried(), Tried()]
+    place.library.remember_tried("toy.gguf", Tried(3, 2, 1))
+    again = Library(place.folder, place.database, lambda: place.machine)  # as after a restart
+    assert {model.file: model.tried for model in again.models()} == {"other.gguf": Tried(), "toy.gguf": Tried(3, 2, 1)}
+    assert again.tried("toy.gguf") == Tried(3, 2, 1)
+    place.note(toy=SUM)
+    (model,) = [model for model in again.models() if model.file == "toy.gguf"]
+    assert (model.sha256, model.tried) == (SUM, Tried(3, 2, 1)), "a checksum that comes later does not wipe it"
 
 
 def test_the_list_is_in_the_order_of_the_names(place: Place) -> None:

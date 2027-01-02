@@ -26,6 +26,7 @@ from model_runtime.tests import downloads_support, store_support
 from model_runtime.tests.store_support import wait_for
 from model_runtime.tests.toy_model import toy_model
 from tests.security.test_install_wizard import loopback, sections
+from tests.security.test_model_store import SLOW_START
 from tests.security.test_systemd_units import _runs_as_root, discover_units, parse_unit
 
 REPO = Path(__file__).resolve().parents[2]
@@ -104,7 +105,7 @@ def test_the_gate_does_not_stand_open_for_longer_than_a_day_whatever_happens() -
 def test_an_answer_comes_before_the_backend_gives_up() -> None:
     from backend.core.helper import DEFAULT_TIMEOUT_SECONDS
 
-    assert max(PATIENCE, STOPPING) + 2 <= 12 <= DEFAULT_TIMEOUT_SECONDS
+    assert SLOW_START + max(PATIENCE, STOPPING) + 2 <= DEFAULT_TIMEOUT_SECONDS
 
 
 # ------------------------------------------------------------------------------------------------ what it can reach

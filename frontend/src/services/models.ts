@@ -1,4 +1,4 @@
-import type { ApiClient, RequestOptions } from './api-client';
+import { type ApiClient, HELPER_TIMEOUT_MS, type RequestOptions } from './api-client';
 import { isCount, isRecord, isText } from './guards';
 
 /**
@@ -7,26 +7,34 @@ import { isCount, isRecord, isText } from './guards';
  * nothing else.
  */
 
-/** The backend may wait 15 s for the model store. Giving up earlier would throw away an answer that is on its way. */
-export const MODELS_TIMEOUT_MS = 20_000;
-
 const MAX_ENTRIES = 1_000;
 
 /** Whether a model fits into the memory; `null` where this cannot be said, and then the message says why. */
 export type Fit = 'fits' | 'tight' | 'too large' | null;
+
+/** How a model did with the few made-up tasks that every model is given once. */
+export interface Tasks {
+  asked: number;
+  /** So many answers had the form that was asked for. */
+  kept: number;
+  /** And so many of them said what was wanted. */
+  right: number;
+}
 
 export interface Model {
   /** Its file, which is also what the backend knows it by. */
   file: string;
   name: string;
   size_bytes: number;
-  /** The longest conversation it was made for, in tokens; `null` when it cannot be used, and then the message says why. */
+  /** The longest conversation it was made for, in tokens; `null` when one cannot talk to it, and then the message says why. */
   context_length: number | null;
   sha256: string | null;
   /** Milliseconds since 1970. */
   added_at: number;
   fit: Fit;
   message: string;
+  /** `null` until it has had all of them. */
+  tasks: Tasks | null;
 }
 
 export interface Importing {
@@ -79,6 +87,10 @@ export function isListOf<T>(value: unknown, guard: (entry: unknown) => entry is 
   return Array.isArray(value) && value.length <= MAX_ENTRIES && value.every(guard);
 }
 
+function isTasks(value: unknown): value is Tasks {
+  return isRecord(value) && isCount(value.asked) && isCount(value.kept) && isCount(value.right);
+}
+
 function isModel(value: unknown): value is Model {
   return (
     isRecord(value) &&
@@ -89,7 +101,8 @@ function isModel(value: unknown): value is Model {
     isTextOrNull(value.sha256) &&
     isCount(value.added_at) &&
     FITS.includes(value.fit) &&
-    isText(value.message)
+    isText(value.message) &&
+    (value.tasks === null || isTasks(value.tasks))
   );
 }
 
@@ -142,24 +155,24 @@ export function isDiscs(value: unknown): value is { discs: Disc[] } {
 
 /** What is here, and how far the store is with bringing another one in. */
 export function fetchModels(client: ApiClient, signal?: AbortSignal): Promise<Models> {
-  return client.get('/v1/models', isModels, { signal, timeoutMs: MODELS_TIMEOUT_MS });
+  return client.get('/v1/models', isModels, { signal, timeoutMs: HELPER_TIMEOUT_MS });
 }
 
-/** What lies in the disc drives. It is read from the discs at this moment, which can take a few seconds. */
+/** What lies in the disc drives. It is read from the discs at this moment, which can take a while. */
 export async function fetchDiscs(client: ApiClient, options: RequestOptions = {}): Promise<Disc[]> {
-  return (await client.get('/v1/models/discs', isDiscs, { timeoutMs: MODELS_TIMEOUT_MS, ...options })).discs;
+  return (await client.get('/v1/models/discs', isDiscs, { timeoutMs: HELPER_TIMEOUT_MS, ...options })).discs;
 }
 
 /** Begins to bring a model in, as it was shown. Rejects with an ApiError whose `detail` says why when the store refuses. */
 export function startImport(client: ApiClient, drive: string, model: ModelOnDisc): Promise<Importing> {
   const body = { drive, path: model.path, size_bytes: model.size_bytes };
-  return client.post('/v1/models/import', body, isImporting, { timeoutMs: MODELS_TIMEOUT_MS });
+  return client.post('/v1/models/import', body, isImporting, { timeoutMs: HELPER_TIMEOUT_MS });
 }
 
 export function stopImport(client: ApiClient): Promise<Importing> {
-  return client.delete('/v1/models/import', isImporting, { timeoutMs: MODELS_TIMEOUT_MS });
+  return client.delete('/v1/models/import', isImporting, { timeoutMs: HELPER_TIMEOUT_MS });
 }
 
 export async function deleteModel(client: ApiClient, file: string): Promise<void> {
-  await client.delete(`/v1/models/${encodeURIComponent(file)}`, isRecord, { timeoutMs: MODELS_TIMEOUT_MS });
+  await client.delete(`/v1/models/${encodeURIComponent(file)}`, isRecord, { timeoutMs: HELPER_TIMEOUT_MS });
 }

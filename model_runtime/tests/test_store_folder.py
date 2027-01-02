@@ -47,6 +47,7 @@ def test_a_good_name_stays_as_it_is(path: str, name: str) -> None:
         ("gemma-mmproj.gguf", "gemma-model"),
         ("mtp-gemma.gguf", "model-gemma"),
         ("-mtp-gemma.gguf", "model-gemma"),
+        ("eagle3-gemma.gguf", "model-gemma"),
         ("dspark ü.gguf", "model"),
     ],
 )
@@ -72,12 +73,26 @@ def test_two_names_never_become_the_same_even_when_no_letter_of_them_can_be_used
 
 def test_whatever_a_file_is_called_its_name_here_follows_the_rules() -> None:
     chance = random.Random(3)  # noqa: S311 - the same names in every run
-    pieces = [*string.printable, ".gguf", ".ggu", "mmproj", "mtp-", "dspark-", "dflash-", "ü", "\u202e", "/", "a", "b"]
+    pieces = [
+        *string.printable,
+        ".gguf",
+        ".ggu",
+        "mmproj",
+        "mtp-",
+        "dspark-",
+        "dflash-",
+        "eagle3-",
+        "ü",
+        "\u202e",
+        "/",
+        "a",
+        "b",
+    ]
     for _ in range(20_000):
         name = name_for("".join(chance.choices(pieces, k=chance.randrange(12))))
         stem = name.removesuffix(".gguf")
         assert MODEL_FILE.fullmatch(name) and ".gguf" not in stem and "mmproj" not in stem
-        assert not stem.startswith(("mtp-", "dspark-", "dflash-"))
+        assert not stem.startswith(("mtp-", "dspark-", "dflash-", "eagle3-"))
 
 
 def test_what_comes_in_has_no_name_of_a_model_until_it_is_accepted(tmp_path: Path) -> None:

@@ -3,6 +3,12 @@ import { readEvents } from './event-stream';
 import { isRecord } from './guards';
 
 const DEFAULT_TIMEOUT_MS = 5_000;
+/**
+ * For a request that the backend passes on to one of its helpers: the installer, the model store, the downloads. It waits
+ * up to 90 s for them, because the first question also starts the helper, which takes long on a slow computer. Giving up
+ * earlier would throw away an answer that is on its way (tests/helper-contract.test.ts compares the two limits).
+ */
+export const HELPER_TIMEOUT_MS = 100_000;
 /** Upper bound for backend-provided text copied into an error message. */
 const MAX_BACKEND_TEXT_LENGTH = 200;
 /** The same for the sentence that says why something was refused. A person reads it, so it is the backend's own limit. */

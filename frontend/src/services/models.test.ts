@@ -1,21 +1,14 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { hangingFetch, makeClient } from '../test/fakes';
 import { COPYING, disc, fakeModelStore, model, modelOnDisc, storeRefusal } from '../test/models-fakes';
-import {
-  deleteModel,
-  fetchDiscs,
-  fetchModels,
-  isDiscs,
-  isModels,
-  MODELS_TIMEOUT_MS,
-  startImport,
-  stopImport,
-} from './models';
+import { HELPER_TIMEOUT_MS } from './api-client';
+import { deleteModel, fetchDiscs, fetchModels, isDiscs, isModels, startImport, stopImport } from './models';
 
 describe('the replies about models are checked, not trusted', () => {
   it('accepts a complete list, also when the store does not answer', () => {
     const broken = model({ context_length: null, sha256: null, fit: null });
-    expect(isModels({ models: [model(), broken], importing: COPYING })).toBe(true);
+    const tried = model({ tasks: { asked: 5, kept: 5, right: 0 } });
+    expect(isModels({ models: [model(), broken, tried], importing: COPYING })).toBe(true);
     expect(isModels({ models: [], importing: null })).toBe(true);
   });
 
@@ -30,6 +23,8 @@ describe('the replies about models are checked, not trusted', () => {
     ],
     ['a name that is far too long', { models: [model({ name: 'x'.repeat(3_000) })], importing: null }],
     ['an unknown word for whether it fits', { models: [{ ...model(), fit: 'perhaps' }], importing: null }],
+    ['nothing about how it did', { models: [{ ...model(), tasks: undefined }], importing: null }],
+    ['half of how it did', { models: [{ ...model(), tasks: { asked: 5, right: 4 } }], importing: null }],
     ['an unknown phase', { models: [], importing: { ...COPYING, phase: 'melting' } }],
     ['more models than there can be', { models: Array.from({ length: 1_001 }, () => model()), importing: null }],
   ])('rejects %s', (_name, reply) => {
@@ -100,7 +95,7 @@ describe('how long the page waits', () => {
     vi.useFakeTimers();
     const settled = vi.fn();
     const asking = ask(makeClient(hangingFetch)).catch(settled);
-    await vi.advanceTimersByTimeAsync(MODELS_TIMEOUT_MS - 1);
+    await vi.advanceTimersByTimeAsync(HELPER_TIMEOUT_MS - 1);
     expect(settled).not.toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(1);
     await asking;

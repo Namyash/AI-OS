@@ -8,13 +8,12 @@ import {
   steps,
   TARGET_DISK,
 } from '../test/install-fakes';
-import type { ApiClient } from './api-client';
+import { type ApiClient, HELPER_TIMEOUT_MS } from './api-client';
 import { ApiError } from './api-error';
 import {
   acknowledgeRecoveryKey,
   fetchDisks,
   fetchInstallState,
-  INSTALL_TIMEOUT_MS,
   isInstallProbe,
   isInstallState,
   requestRestart,
@@ -84,7 +83,7 @@ describe('a helper that is slow to answer', () => {
       outcome = error.kind;
     });
 
-    await vi.advanceTimersByTimeAsync(INSTALL_TIMEOUT_MS - 1);
+    await vi.advanceTimersByTimeAsync(HELPER_TIMEOUT_MS - 1);
     expect(outcome).toBe('waiting');
     await vi.advanceTimersByTimeAsync(1);
     expect(outcome).toBe('timeout');

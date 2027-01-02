@@ -23,7 +23,7 @@ from backend.core.errors import (
     ModelStoreUnavailable,
 )
 from backend.core.helper import Helper
-from backend.llm.library import Library
+from backend.llm.library import Library, LocalModel
 
 logger = logging.getLogger(__name__)
 
@@ -32,6 +32,15 @@ _WORDS = Words(
 )
 
 type Fit = Literal["fits", "tight", "too large"]
+
+
+class Tasks(BaseModel):
+    """How a model did when it was tried: how many tasks it was given, how many answers had the form that was asked for,
+    and how many of them said what was wanted."""
+
+    asked: int
+    kept: int
+    right: int
 
 
 class Model(BaseModel):
@@ -43,6 +52,7 @@ class Model(BaseModel):
     added_at: int
     fit: Fit | None
     message: str
+    tasks: Tasks | None  # None until it has had all of them
 
 
 class Importing(BaseModel):
@@ -119,7 +129,7 @@ def models_router(helper: Helper, library: Library) -> APIRouter:
         except OSError as error:
             logger.error("the models could not be listed: %s", error.strerror)
             raise ModelStoreUnavailable from error
-        return Models(models=[Model(**asdict(model)) for model in found], importing=importing)
+        return Models(models=[_shown(model) for model in found], importing=importing)
 
     @router.get("/discs", response_model=Discs)
     def discs() -> Discs:
@@ -138,3 +148,9 @@ def models_router(helper: Helper, library: Library) -> APIRouter:
         return calls.ask("delete", Empty, file=file)
 
     return router
+
+
+def _shown(model: LocalModel) -> Model:
+    facts = asdict(model)
+    tried = facts.pop("tried")
+    return Model(**facts, tasks=Tasks(**tried) if model.tried.is_complete else None)

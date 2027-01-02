@@ -61,6 +61,9 @@ The machine needs a network card with access to the internet for this, and only 
 3. The page asks once more, with the size, the licence and the publisher. **Download** fetches the file. The firewall lets one program out, to huggingface.co only, and only while it is needed. The checksum is compared, and the model
    appears under "On this computer". A download that was interrupted goes on where it stopped.
 
+Take one that is made for conversations; its name often has `Instruct`, `it` or `Chat` in it. Others only turn texts into numbers (`embedding` in the name) or put texts in an order. They can be
+brought in, but one cannot talk to them, and the page says so.
+
 Models that need an account at huggingface.co cannot be downloaded here; bring those in as a file. Models that are published in several parts, as very large ones are, cannot be
 used yet.
 
@@ -93,6 +96,9 @@ Choose **Use** beside a model. It is loaded into the memory, which takes from so
 type. The answer appears word by word; **Stop** ends it. How fast it is depends on the processor and the size of the model: the smaller the file, the faster. As an example, a small
 model (0.8 GB) wrote about 10 words a second on 4 processors of a laptop. A long text that you paste is read first, which took it about 12 seconds a page. The conversations stay on
 the encrypted disk until you delete them, and the model you used last is loaded again when the machine starts.
+
+When a model is loaded for the first time, the system gives it five small made-up tasks, such as "Wake me in 25 minutes", to see whether it understands what is to be done. Nothing of it is done. You need not wait for that:
+as soon as you ask something, your question goes first. How it did stands with the model on the page *Models*, for example "understood 4 of 5 test tasks". This will matter when the assistant can do things for you, which it cannot yet.
 
 **What a model says can be wrong or made up, and it sounds just as sure then.** It has no access to your files or the internet. The small model we tried once said so itself, and then made up what was in a file all the same.
 Check what matters.

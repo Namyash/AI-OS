@@ -299,6 +299,15 @@ def test_a_process_that_is_killed_does_not_count_as_running(tmp_path: Path) -> N
         ("mmproj-F16.gguf", "other-kind"),
         ("a/toy.MMPROJ-f16.gguf", "other-kind"),
         ("mmproj/toy.gguf", None),
+        ("mtp-toy-Q4_0.gguf", "other-kind"),
+        ("MTP/mtp-toy.gguf", "other-kind"),
+        ("a/DFlash-toy.gguf", "other-kind"),
+        ("dspark-toy.gguf", "other-kind"),
+        ("eagle3-toy.gguf", "other-kind"),
+        ("mtp.gguf", "other-kind"),
+        ("mtp/toy.gguf", None),
+        ("toy-mtp-Q4_0.gguf", None),  # it can be a whole model that has such layers of its own
+        ("mtpoetry.gguf", None),
     ],
 )
 def test_what_the_name_of_a_file_says(file: str, reason: str | None) -> None:

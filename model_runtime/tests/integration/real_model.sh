@@ -3,8 +3,9 @@
 # measures how much memory it takes and how fast it is, and asks it the same questions as every other.
 # real_model_in_container.py says how.
 #
-# usage: bash model_runtime/tests/integration/real_model.sh <repository> <file> <folder>
+# usage: bash model_runtime/tests/integration/real_model.sh <repository> <file> <folder> [speed | tasks | contract | answers]...
 #
+# Without a part all of them, which takes about a quarter of an hour with a small model, nearly all of it for the answers.
 # For example: bartowski/Llama-3.2-1B-Instruct-GGUF Llama-3.2-1B-Instruct-Q4_K_M.gguf models
 # <folder> is where the file is kept, so that the next run need not download it again.
 #
@@ -13,8 +14,8 @@
 # four. Needs the same as run.sh, and the internet.
 set -euo pipefail
 
-if [ "$#" -ne 3 ]; then
-    echo "usage: $0 <repository> <file> <folder>" >&2
+if [ "$#" -lt 3 ]; then
+    echo "usage: $0 <repository> <file> <folder> [speed | tasks | contract | answers]..." >&2
     exit 2
 fi
 mkdir -p "$3"
@@ -34,4 +35,4 @@ docker build -q -t "$IMAGE-download" --target download --build-arg "ENGINE=$IMAG
 trap 'docker rm -f "$NAME" >/dev/null 2>&1' EXIT
 docker run -d --name "$NAME" --privileged --cgroupns=private --cpuset-cpus "${PAI_PROCESSORS:-}" --tmpfs /run:exec --tmpfs /tmp:exec \
     -v "$ROOT:/repo:ro" -v "$FOLDER:/kept" "$IMAGE-download" >/dev/null
-docker exec -w /repo "$NAME" python3 -B -m model_runtime.tests.integration.real_model_in_container "$1" "$2"
+docker exec -w /repo "$NAME" python3 -B -m model_runtime.tests.integration.real_model_in_container "$1" "$2" "${@:4}"

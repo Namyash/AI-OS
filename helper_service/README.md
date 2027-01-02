@@ -21,5 +21,8 @@ A request has exactly the fields of its operation, at most 16 KiB, and is comple
 `unavailable` and `internal`; `reason` is the helper's own word for a refusal, and `message` a sentence for a person. What was sent is never repeated in an
 answer or in the log, because a request can carry a passphrase.
 
+A helper starts with the first question, and answers one after the other. So whoever asks needs patience: the backend waits up to 90 s for an answer. That is far more than a
+start takes even in an emulator, and only ends what would last for ever.
+
 Only Python's own library is used, because one of the helpers runs as root. The backend speaks this protocol with code of its own (`backend/core/helper.py`):
 it shares nothing with what has other rights than it. `tests/security` runs the real helpers behind the backend's routes.

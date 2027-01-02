@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import sqlite3
+import threading
 
 import pytest
 from fastapi.testclient import TestClient
@@ -59,15 +60,18 @@ def test_blocking_database_work_runs_off_the_event_loop(
     assert ran_on_event_loop == [False]
 
 
+def remove_the_database(settings: Settings) -> None:
+    """With what SQLite keeps beside it. The start still reads it for a moment, and Windows deletes no file in use."""
+    for thread in [one for one in threading.enumerate() if one.name == "resume"]:
+        thread.join(30)
+    for ending in ("", "-wal", "-shm"):
+        (settings.data_dir / f"{settings.database_path.name}{ending}").unlink(missing_ok=True)
+
+
 def test_a_database_that_has_gone_is_reported_and_not_replaced_by_an_empty_one(
     client: TestClient, auth: dict[str, str], settings: Settings
 ) -> None:
-    for name in (
-        settings.database_path.name,
-        f"{settings.database_path.name}-wal",
-        f"{settings.database_path.name}-shm",
-    ):
-        (settings.data_dir / name).unlink(missing_ok=True)
+    remove_the_database(settings)
     response = client.get("/health", headers=auth)
     assert response.status_code == 503 and response.json()["error"]["code"] == "database_unavailable"
     assert not settings.database_path.exists(), "asking for the health of a database must not create one"
@@ -76,7 +80,6 @@ def test_a_database_that_has_gone_is_reported_and_not_replaced_by_an_empty_one(
 def test_a_file_that_is_not_a_database_is_reported(
     client: TestClient, auth: dict[str, str], settings: Settings
 ) -> None:
-    for name in (f"{settings.database_path.name}-wal", f"{settings.database_path.name}-shm"):
-        (settings.data_dir / name).unlink(missing_ok=True)
+    remove_the_database(settings)
     settings.database_path.write_bytes(b"this is not a database, " * 100)
     assert client.get("/health", headers=auth).status_code == 503

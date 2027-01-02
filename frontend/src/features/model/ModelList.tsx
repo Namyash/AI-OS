@@ -1,5 +1,4 @@
 import { memo, useEffect, useRef, useState } from 'react';
-import { formatSize } from '../../components/formatSize';
 import { useAttempt } from '../../hooks/useAttempt';
 import type { Assistant } from '../../services/assistant';
 import type { Model } from '../../services/models';
@@ -7,7 +6,7 @@ import { ActionButton } from './ActionButton';
 import { AskFirst } from './AskFirst';
 import { ModelEntry } from './ModelEntry';
 import { Note } from './Note';
-import { describeRefusal, describeUse, fitMark, formatDay, groupChecksum, joinFacts, nameAmong } from './wording';
+import { describeModel, describeRefusal, describeUse, fitMark, groupChecksum, nameAmong } from './wording';
 
 interface ModelListProps {
   models: readonly Model[];
@@ -102,7 +101,7 @@ function LocalModel({ model, name, use, busy, problem, onUse, onStopUsing, onDel
   return (
     <ModelEntry
       name={model.name}
-      facts={joinFacts(model.file, formatSize(model.size_bytes), `here since ${formatDay(model.added_at)}`)}
+      facts={describeModel(model)}
       state={use === null ? { mark: fitMark(model.fit), words: model.message } : describeUse(use)}
       problem={problem}
     >

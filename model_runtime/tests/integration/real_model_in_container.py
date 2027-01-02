@@ -8,6 +8,8 @@ in front of the backend, and the page.
 
 The questions are the same for every model (../questions.py), and each is asked several times, because one answer can be
 luck. A few words decide whether an answer is right. A person sees more than that, so every answer is printed.
+
+A model that does not talk but turns texts into numbers is asked for these instead: do they stand for the meaning?
 """
 
 from __future__ import annotations
@@ -17,18 +19,23 @@ import os
 import re
 import shutil
 import sys
+import threading
 import time
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
 from backend.core.ids import new_id
 from backend.database import migrate
 from backend.llm.assistant import InUse
+from backend.llm.tasks import FORM, INSTRUCTIONS, LONGEST_ANSWER, TASKS, Tried
+from backend.llm.trial import Trial
 from backend.memory.conversations import Conversation, Message
 from model_runtime.manager.fit import GIB, judge
 from model_runtime.manager.machine import read_machine
 from model_runtime.manager.model_build import ModelBuild
 from model_runtime.manager.model_file import read_head
+from model_runtime.manager.purpose import GIVES_NUMBERS, why_it_cannot_talk
 from model_runtime.tests.integration.download_in_container import (
     SERVICE,
     WAITING,
@@ -51,7 +58,18 @@ from model_runtime.tests.integration.in_container import (
     start_with,
 )
 from model_runtime.tests.integration.store_in_container import store
-from model_runtime.tests.integration.talk_in_container import ASSISTANT, CONVERSATIONS, DATABASE, ENGINE, TALK
+from model_runtime.tests.integration.talk_in_container import (
+    ASSISTANT,
+    CONVERSATIONS,
+    DATABASE,
+    ENGINE,
+    LIBRARY,
+    TALK,
+    TURN,
+    for_numbers,
+    keeps,
+)
+from model_runtime.tests.provider_contract import gives_no_numbers, gives_numbers, talks
 from model_runtime.tests.questions import QUESTIONS
 
 KEPT = Path("/kept")  # a folder of the computer: what is there need not be downloaded again
@@ -295,21 +313,97 @@ def talk(model: InUse) -> None:
     print(f"{right} of {len(QUESTIONS) * ROUNDS} answers are as they should be", flush=True)
 
 
-def try_it(repository: str, file: str) -> None:
+# ---------------------------------------------------------------------------------------------- what it is able to do
+def give_it_the_tasks(model: InUse) -> None:
+    """The few that every model gets once, behind the back of the person. Nobody has to wait for that."""
+    trial = Trial(ENGINE, LIBRARY, TURN)
+    behind = threading.Thread(target=trial.run, args=(model,))
+    behind.start()
+    time.sleep(2)
+    waited = say(model, "What is a river?").first
+    behind.join()
+    check("who asks something meanwhile does not wait long", waited < 6, f"{waited:.1f} s")
+    check("and what was not finished is left for later", not LIBRARY.tried(model.file).is_complete)
+    began, asked = time.monotonic(), len(TASKS) - LIBRARY.tried(model.file).asked
+    trial.run(model)
+    tried = LIBRARY.tried(model.file)
+    tell("the tasks took", f"{(time.monotonic() - began) / asked:.1f} s each")
+    check("it was given every task", tried.is_complete, tried)
+    for task in TASKS:
+        messages = [{"role": "system", "content": INSTRUCTIONS}, {"role": "user", "content": task.text}]
+        said = "".join(piece.text for piece in ENGINE.answer(model.engine_name, messages, LONGEST_ANSWER, FORM))
+        good = Tried().with_answer(task, said).right
+        print(f"  {'good ' if good else 'WRONG'} {task.text} {' '.join(said.split())}", flush=True)
+
+
+def keep_to_the_contract(model: InUse) -> None:
+    ASSISTANT.stop_using()
+    eventually(lambda: ENGINE.models()[model.engine_name].value == "unloaded")
+    keeps(talks(ENGINE, model.engine_name))
+    keeps(gives_no_numbers(ENGINE, model.engine_name))
+
+
+# Of the first of each three the second has the same meaning and other words, and the third has a word of it and another
+# meaning.
+MEANINGS = (
+    ("How do I bake bread?", "Instructions for making a loaf at home", "I earn my bread as a teacher"),
+    ("The doctor is ill today", "Our physician is sick this morning", "The doctor bought a new car"),
+    ("My train was late", "The railway did not run on time", "I train every day in the gym"),
+    ("The bank raised its interest rates", "Borrowing money has become dearer", "We sat on the bank of the river"),
+    ("A small dog barked all night", "The puppy was loud until morning", "Small print is hard to read"),
+)
+
+
+def look_at_its_numbers(name: str) -> None:
+    check("the engine starts for numbers, in the same cage", start_with(for_numbers))
+    ENGINE.load(name)
+    eventually(lambda: ENGINE.models()[name].value == "loaded", HOUR)
+    keeps(gives_numbers(ENGINE, name))
+    right = 0
+    for text, same, other in MEANINGS:
+        rows = ENGINE.embed(name, [text, same, other])
+        near, far = (sum(a * b for a, b in zip(rows[0], row, strict=True)) for row in rows[1:])
+        right += near > far
+        print(f"  {'good ' if near > far else 'WRONG'} {text}: {near:.2f} {same}; {far:.2f} {other}", flush=True)
+    check(
+        "they stand for the meaning, and not for the words", right >= len(MEANINGS) - 1, f"{right} of {len(MEANINGS)}"
+    )
+    began = time.monotonic()
+    ENGINE.embed(name, [SENTENCE * 3] * 20)
+    tell("20 texts of about 60 words took", f"{time.monotonic() - began:.1f} s")
+    tell("memory", f"{used_memory():.2f} GiB")
+
+
+PARTS = ("speed", "tasks", "contract", "answers")
+
+
+def try_it(repository: str, file: str, parts: Sequence[str]) -> None:
     model_file = bring(repository, file)
     with model_file.open("rb") as content:
-        need = judge(ModelBuild.of(read_head(content)), read_machine()).need / GIB
+        head = read_head(content)
     print(flush=True)
+    if why := why_it_cannot_talk(head):
+        tell("we say", why)
+        check("then it gives numbers", why == GIVES_NUMBERS)
+        return look_at_its_numbers(model_file.stem)
     model = load(model_file)
-    measure(model, need)
-    talk(model)
+    if "speed" in parts:
+        measure(model, judge(ModelBuild.of(head), read_machine()).need / GIB)
+    if "tasks" in parts:
+        give_it_the_tasks(model)
+    if "contract" in parts:
+        keep_to_the_contract(model)
+        model = load(model_file)
+    if "answers" in parts:
+        talk(model)
 
 
 def main(arguments: list[str]) -> int:
-    if len(arguments) != 2:
-        print("usage: real_model_in_container <repository> <file>", file=sys.stderr)
+    if len(arguments) < 2 or set(arguments[2:]) - set(PARTS):
+        print(f"usage: real_model_in_container <repository> <file> [{' | '.join(PARTS)}]...", file=sys.stderr)
         return 2
-    return go_through(check_the_ground, lambda: try_it(*arguments))
+    repository, file, *parts = arguments
+    return go_through(check_the_ground, lambda: try_it(repository, file, parts or PARTS))
 
 
 if __name__ == "__main__":

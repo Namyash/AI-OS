@@ -3,23 +3,29 @@ what a test tells it to say. The real one is asked by the same code in ``model_r
 
 from __future__ import annotations
 
+import math
 import threading
 from collections.abc import Iterator, Mapping, Sequence
+from itertools import islice
 from pathlib import Path
+from typing import Any
 
 from model_runtime.adapters.llama_cpp import Condition, EngineError, EngineUnavailable, Piece
+from model_runtime.tests.provider_contract import filled_in, written
 
 HANG_TIMEOUT = 30.0  # seconds to wait for what must come: only a test that hangs takes this long
 UNTIL_STOPPED = Piece("")  # in what it says: it says nothing more until somebody stops it
 
 
 class ScriptedWriting:
-    def __init__(self, engine: ScriptedEngine) -> None:
-        self._engine, self.cut_off = engine, False
+    def __init__(self, engine: ScriptedEngine, says: Sequence[str | Piece | Exception], most: int) -> None:
+        self._engine, self._says, self._most, self.cut_off = engine, says, most, False
         self.stopped = threading.Event()
+        self.begun = False  # whether anybody has listened
 
     def __iter__(self) -> Iterator[Piece]:
-        for piece in self._engine.says:
+        self.begun = True
+        for piece in islice(self._says, self._most):
             while not self._engine.speaks.wait(0.01):  # held back by a test
                 if self.stopped.is_set():
                     return
@@ -30,7 +36,7 @@ class ScriptedWriting:
             if isinstance(piece, Exception):
                 raise piece
             yield Piece(piece) if isinstance(piece, str) else piece
-        self.cut_off = self._engine.runs_out_of_room
+        self.cut_off = self._engine.runs_out_of_room or len(self._says) > self._most
 
     def stop(self) -> None:
         self.stopped.set()
@@ -54,6 +60,10 @@ class ScriptedEngine:
         self.speaks = threading.Event()
         self.speaks.set()
         self.says: list[str | Piece | Exception] = ["Hello, ", "I am ", "a script."]
+        self.forms: list[Mapping[str, Any]] = []  # it was asked for
+        # What it says when it is asked for one, one after the other; after that, the simplest thing that has the form.
+        self.fills_in: list[list[str | Piece | Exception]] = []
+        self.made_for_numbers: set[str] = set()
         self.runs_out_of_room = False
         self.tokens_in_a_word = 1
         self.look_again()
@@ -99,15 +109,33 @@ class ScriptedEngine:
         for name in self._loaded:
             self._loaded[name] = Condition("unloaded", failed=True)
 
-    def count(self, model: str, text: str) -> int:
+    def _is_loaded(self, model: str) -> None:
         self._answers()
-        assert self._loaded[model].value == "loaded"
+        if self.models().get(model, Condition("gone")).value != "loaded":
+            raise EngineError("it is not loaded")
+
+    def count(self, model: str, text: str) -> int:
+        self._is_loaded(model)
         self.counted.append(text)
         return len(text.split()) * self.tokens_in_a_word
 
-    def answer(self, model: str, messages: Sequence[Mapping[str, str]], most: int) -> ScriptedWriting:
-        assert self._loaded[model].value == "loaded"
+    def answer(
+        self, model: str, messages: Sequence[Mapping[str, str]], most: int, form: Mapping[str, Any] | None = None
+    ) -> ScriptedWriting:
+        self._is_loaded(model)
         self.asked.append(list(messages))
         self.most.append(most)
-        self.writings.append(ScriptedWriting(self))
+        says = self.says
+        if form is not None:
+            self.forms.append(form)
+            says = self.fills_in.pop(0) if self.fills_in else written(filled_in(form))
+        self.writings.append(ScriptedWriting(self, says, most))
         return self.writings[-1]
+
+    def embed(self, model: str, texts: Sequence[str]) -> list[list[float]]:
+        """A row says how often each letter is in the text. That is enough for two texts about a cat to be alike."""
+        self._is_loaded(model)
+        if model not in self.made_for_numbers:
+            raise EngineError("it is not made for that")
+        rows = [[float(text.lower().count(letter)) for letter in "abcdefghijklmnopqrstuvwxyz"] for text in texts]
+        return [[number / math.sqrt(sum(one * one for one in row)) for number in row] for row in rows]

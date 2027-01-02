@@ -34,7 +34,7 @@ from model_runtime.tests.integration.in_container import (
     start_with,
     words_of,
 )
-from model_runtime.tests.toy_model import ANSWER, toy_model
+from model_runtime.tests.toy_model import ANSWER, ONLY_GUESSES, toy_model
 from scripts.vm.make_model_disc import write_disc
 from tests.end_to_end.models_disc import write_models_disc
 
@@ -160,7 +160,7 @@ def check_what_the_engine_makes_of_the_folder() -> None:
 
 
 def check_what_is_refused() -> None:
-    insert(cut=TOY[:-100], toy=TOY)
+    insert(cut=TOY[:-100], toy=TOY, helper=toy_model(more=ONLY_GUESSES))
     reasons = {path: bring_in(path).get("reason") for path in shown()}
     write_models_disc(DRIVE)
     close_the_drive()
@@ -168,6 +168,7 @@ def check_what_is_refused() -> None:
     expected = {
         "cut.gguf": "cut-off",
         "toy.gguf": "already-there",
+        "helper.gguf": "other-kind",
         "1-letter.gguf": "not-a-model",
         "2-huge.gguf": "no-room",
         "3-damaged.gguf": "checksum",

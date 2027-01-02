@@ -63,7 +63,8 @@ api  →  agents  →  tools · memory · llm   →  storage · database
 core  (config, logging, ids, errors) is imported by everyone and imports nobody.
 ```
 
-- `llm/` defines a `ModelProvider` protocol (chat, stream, embed, capabilities). The agent never imports a
+- `llm/` defines a `ModelProvider` protocol (load, unload, count, answer word by word or in a fixed form, embed). What a single model is
+  able to do is known by the library beside it. The agent never imports a
   concrete runtime. Adapters live in `model_runtime/adapters` (llama.cpp first, Ollama optional).
 - `security/` (permission engine, taint tracking, approval issuer, audit chain) must work with the LLM absent.
   A static test asserts that `backend/security` does not import `backend/llm` or `backend/agents`.

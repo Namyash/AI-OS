@@ -159,12 +159,14 @@ Only this, nothing more:
   means and keeps `code` for diagnostics; a body that is not this shape does not change the outcome.
 - `401` (code `unauthorized`) means this window has no valid session.
 - The install routes of [API_DOCUMENTATION](API_DOCUMENTATION.md#install-endpoints), used only by the install wizard (below). `GET /v1/install/state`
-  answering `{"available": false}` (an installed system) ends the question: the page shows the conversation. They get 20 s
-  for a reply instead of 5 s, because the backend itself waits up to 15 s for the install helper; a test keeps this order.
+  answering `{"available": false}` (an installed system) ends the question: the page shows the conversation.
+- What the backend passes on to a helper (the installer, the model store, the downloads) gets 100 s for a reply instead of 5 s
+  (`HELPER_TIMEOUT_MS`), because the backend itself waits up to 90 s: the first question also starts the helper, which takes long on a slow
+  computer. `tests/helper-contract.test.ts` keeps this order.
 - The routes about [talking to a model](API_DOCUMENTATION.md#talking-to-a-model): the assistant, the conversations, and a message, which is answered with a
   stream of events. The page waits 20 s for a reply, and through 60 s of silence in a stream, in which the backend gives a sign of life every second
   (`tests/conversation-contract.test.ts` compares these times, and the words both sides use).
-- The model routes of the [same document](API_DOCUMENTATION.md#model-endpoints) and those under `/v1/downloads`, used only by the page of the models (below), with the same patience.
+- The model routes of the [same document](API_DOCUMENTATION.md#model-endpoints) and those under `/v1/downloads`, used only by the page of the models (below), with the patience for helpers.
 
 The reply is checked at run time by the hand-written guard `isHealthResponse` (`services/health.ts`) because it comes from
 outside the page. A reply that fails the check is treated as a failure (`unreachable`, cause "unexpected reply"), never as
@@ -316,9 +318,10 @@ backend says. From top to bottom:
 - **What is going on:** how far it is with a model that is coming in, from a disc or from the internet, a way to stop it, and how it ended. The page can be left
   meanwhile: the work goes on, and the page shows it again. A good end is only worth a note for whoever has waited for it here, because the model is in the list.
   Why something failed stays until the next one, because nothing else says it.
-- **On this computer:** every model with its file, its size, the day it came, whether it fits into the memory, and its checksum to compare with what the publisher
-  says. "Use" has the assistant load it, and "Stop using" ends that. "Use" is there for every file that is a model, also for one that seems too large: the backend
-  decides, and a refusal is shown beside the button in its own words. The model in use says so instead of whether it would fit, and it cannot be deleted before one
+- **On this computer:** every model with its file, its size, the day it came, how many of the small test tasks it understood (once it has had them; the list is
+  asked for when the page opens, so a trial that ends meanwhile shows at the next visit), whether it fits into the memory, and its checksum to compare with what the publisher
+  says. "Use" has the assistant load it, and "Stop using" ends that. "Use" is there for every model that one can talk to, also for one that seems too large: the backend
+  decides, and a refusal is shown beside the button in its own words. A model that was made for something else says so and has no such button. The model in use says so instead of whether it would fit, and it cannot be deleted before one
   has stopped using it. "Delete" asks once more. Two models can have the same name (two packings of one, for example): then the buttons and the question name the
   file as well.
 - **In the disc drive:** what lies in each drive. A model that can be brought in has a button; one that cannot says why. The discs are read when the page opens,
@@ -446,10 +449,11 @@ the node environment):
 | `tests/backend-proxy.test.ts` | The proxy default equals the backend's default address (read from `backend/core/config.py`) and the one written in `.env.example` and here; the loopback-only guard on `PAI_BACKEND_URL` (look-alike hosts, credentials in the URL, other schemes, the message never echoes the value); the dev token file: read, trimmed, re-read for every request, missing, empty and malformed files send no header and warn once without echoing content, a relative path and a non-loopback target are refused before anything can be injected; `build` ignores the variables and the dev and preview servers share one proxy; every path the UI calls is forwarded; the origin is rewritten for the dev server's own page and for nobody else; the test runner does not load the proxy settings. |
 | `tests/dev-proxy.test.ts` | The real `vite.config.ts` dev server in front of a stand-in backend: the header reaches the backend and not the page, a replaced token file is picked up without a restart, a missing file or no variable forwards the request without a header; a post from the page reaches the backend as its own page's, one from another site with its own origin. |
 | `hooks/useInstaller.test.tsx`, `features/install/*.test.ts(x)`, `services/install.test.ts` | The install wizard: every step, refusal and failure, a lost answer, a changed disk list, what is sent, and that neither secret stays in the page. |
-| `tests/installer-contract.test.ts` | Every step the installer has today reads as a sentence on the progress page; the page waits longer for the installer than the backend does. |
+| `tests/installer-contract.test.ts` | Every step the installer has today reads as a sentence on the progress page. |
+| `tests/helper-contract.test.ts` | The page waits longer for a helper (the installer, the model store, the downloads) than the backend does. |
 | `features/model/ModelsPage.test.tsx`, `features/model/wording.test.ts`, `hooks/useModels.test.ts`, `services/models.test.ts` | The page of the models: what is here and what lies in the drives, with every reason; using one, stopping that, each refusal and failure; bringing one in, its progress and each way it can end, a refusal, a lost answer, a silent store; stopping; deleting, only after asking and never the one in use; two with the same name; where the focus goes; double clicks; replies of the wrong shape. |
 | `features/model/InternetSection.test.tsx`, `hooks/useDownload.test.ts`, `services/downloads.test.ts` | Downloading, through the whole page: nothing goes out before a button is pressed; searching, the files and why one cannot be had; the last question, and that exactly what it showed is asked for; the way from the progress over the check into the list; stopping, going on, giving up; a missing service, a lost answer, old news; words of strangers are only text. |
-| `tests/models-contract.test.ts` | The page and the backend agree on the words for whether a model fits, on how an import or a download can stand, after which failure one can go on, and on how much one can search for; the page waits longer than the backend does. |
+| `tests/models-contract.test.ts` | The page and the backend agree on the words for whether a model fits, on how an import or a download can stand, after which failure one can go on, and on how much one can search for. |
 | `hooks/useRepeated.test.ts` | The loop behind every question that is asked again: the delay comes from the answer, asking now replaces what was planned, nothing goes on after the page is gone. |
 | `components/PageLayout.test.tsx` | The frame of a page: named by its title alone, which question it is, buttons outside the part that scrolls, focus on the heading without scrolling a notice away, Enter does not reload the page. |
 | `components/formatSize.test.ts` | Sizes as a person reads them. |

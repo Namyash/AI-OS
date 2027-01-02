@@ -4,7 +4,7 @@ It keeps just enough state to behave like the real tools where the installer dep
 ``sfdisk`` writes and reads back, LUKS containers whose keyslots really check the passphrase bytes they are given,
 mappings that cannot be closed while mounted, a mount table that ``mount`` and ``umount`` change, and a target tree
 that ``rsync`` and ``install`` fill. A command it does not know fails the test, so the installer cannot run something
-unexpected unnoticed. Failures are injected with ``fail_on``.
+unexpected unnoticed. Failures are injected with ``fail_on``, slowness with ``takes``.
 """
 # ruff: noqa: S105
 
@@ -16,6 +16,7 @@ import posixpath
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 
+from installer.errors import CommandTimeout
 from installer.runner import CommandResult
 
 GIB = 1024**3
@@ -74,6 +75,7 @@ class FakeSystem:
     swaps: list[str] = field(default_factory=list)
     secret_files: dict[str, tuple[str, int]] = field(default_factory=dict)
     fail_rules: list[FailRule] = field(default_factory=list)
+    durations: list[tuple[list[str], float]] = field(default_factory=list)  # a prefix of argv, seconds
     luks: dict[str, Luks] = field(default_factory=dict)
     mappings: dict[str, str] = field(default_factory=dict)
     filesystems: dict[str, tuple[str, str, str]] = field(default_factory=dict)  # device -> type, label, uuid
@@ -170,6 +172,10 @@ class FakeSystem:
     def raise_on(self, *pattern: str, error: BaseException) -> None:
         self.fail_rules.append(FailRule(list(pattern), raises=error))
 
+    def takes(self, *pattern: str, seconds: float) -> None:
+        """This command needs ``seconds``: with a shorter time limit it is ended before it is done."""
+        self.durations.append((list(pattern), seconds))
+
     # ------------------------------------------------------------------------------------------ inspection
     def argvs(self) -> list[list[str]]:
         return [call.argv for call in self.calls]
@@ -255,6 +261,11 @@ class FakeSystem:
         assert timeout > 0, "every command needs a timeout"
         call = Call(list(argv), stdin, dict(extra_env) if extra_env else None)
         self.calls.append(call)
+        for pattern, seconds in self.durations:
+            if self._matches(pattern, call.argv):
+                self.clock += min(seconds, timeout)
+                if seconds > timeout:
+                    raise CommandTimeout(f"{call.argv[0]} timed out after {timeout:g} s", call.argv)
         for rule in self.fail_rules:
             if rule.remaining == 0 or not self._matches(rule.pattern, call.argv):
                 continue

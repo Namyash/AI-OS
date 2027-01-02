@@ -12,6 +12,8 @@ from fastapi.testclient import TestClient
 from backend.api.app import create_app
 from backend.core.config import Settings
 from backend.core.helper import HelperAbsent, HelperRefusal, HelperUnreachable
+from backend.llm.library import Library
+from backend.llm.tasks import Tried
 from backend.tests.api.support import ORIGIN, FakeHelper, client_for
 from model_runtime.manager.checksum_list import LIST, write_list
 from model_runtime.tests.toy_model import toy_model
@@ -108,7 +110,24 @@ def test_the_list_has_the_models_and_how_far_the_import_is(
     (model,) = answer["models"]
     assert (model["file"], model["name"], model["context_length"]) == ("toy.gguf", "Toy model", 512)
     assert model["sha256"] == SUM, "what the store has written down beside the models"
-    assert set(model) == {"file", "name", "size_bytes", "context_length", "sha256", "added_at", "fit", "message"}
+    fields = {"file", "name", "size_bytes", "context_length", "sha256", "added_at", "fit", "message", "tasks"}
+    assert set(model) == fields
+
+
+def test_how_a_model_did_is_told_when_it_has_had_every_task(
+    client: TestClient, auth: dict[str, str], settings: Settings
+) -> None:
+    (settings.models_dir / "toy.gguf").write_bytes(toy_model())
+    library = Library(settings.models_dir, settings.database_path)
+    for tried, shown in (
+        (Tried(), None),
+        (Tried(4, 4, 4), None),
+        (Tried(5, 5, 4), {"asked": 5, "kept": 5, "right": 4}),
+    ):
+        library.models()
+        library.remember_tried("toy.gguf", tried)
+        (model,) = ask(client, auth, "GET", "/v1/models").json()["models"]
+        assert model["tasks"] == shown
 
 
 @pytest.mark.parametrize(

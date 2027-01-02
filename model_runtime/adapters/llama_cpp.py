@@ -10,6 +10,7 @@ from __future__ import annotations
 import contextlib
 import http.client
 import json
+import math
 import socket
 import threading
 from collections.abc import Callable, Iterator, Mapping, Sequence
@@ -24,6 +25,8 @@ QUICK_SECONDS = 10.0
 # Before the first word of an answer the engine reads the whole conversation, which can take minutes on a slow computer.
 # Nothing depends on this limit: whoever waits can stop it.
 PATIENCE_SECONDS = 1800.0
+# Breaks up a sign of the model that stands in a message. Nobody sees it.
+BREAK = "\N{WORD JOINER}"
 
 
 class EngineError(Exception):
@@ -80,9 +83,9 @@ class _Connection(http.client.HTTPConnection):
 class Answering:
     """An answer while it is being written: go through its pieces in one thread, and ``stop`` it from any other."""
 
-    def __init__(self, connect: Connect, request: Mapping[str, Any]) -> None:
+    def __init__(self, connect: Connect, path: str, request: Mapping[str, Any]) -> None:
         self._connection = _Connection(connect, PATIENCE_SECONDS)
-        self._request = json.dumps(request).encode("utf-8")
+        self._path, self._request = path, json.dumps(request).encode("utf-8")
         self._socket: socket.socket | None = None
         self._stopped = threading.Event()
         self.cut_off = False  # the model had more to say, but no room left to remember it
@@ -100,7 +103,7 @@ class Answering:
             if self._stopped.is_set():
                 return
             headers = {"Content-Type": "application/json", "Accept": "text/event-stream"}
-            self._connection.request("POST", "/v1/chat/completions", self._request, headers)
+            self._connection.request("POST", self._path, self._request, headers)
             yield from self._pieces(self._connection.getresponse())
         except (OSError, http.client.HTTPException, ValueError) as error:
             if not self._stopped.is_set():
@@ -122,7 +125,7 @@ class Answering:
             if not isinstance(event, dict) or "error" in event:
                 raise EngineError("the engine broke off with an error of its own")
             for choice in event.get("choices") or ():
-                delta = choice.get("delta") or {}
+                delta = choice.get("delta") or {"content": choice.get("text")}
                 for key, thinking in (("reasoning_content", True), ("content", False)):
                     if isinstance(text := delta.get(key), str) and text:
                         yield Piece(text, thinking)
@@ -161,15 +164,94 @@ class LlamaCpp:
 
     def count(self, model: str, text: str) -> int:
         """How many tokens a text has for the loaded model."""
-        tokens = self._ask("POST", "/tokenize", {"model": model, "content": text}).get("tokens")
+        return len(self._tokens(model, text))
+
+    def _tokens(self, model: str, text: str) -> list[int]:
+        """Those of the words alone: nothing in the text is taken for a sign of the model."""
+        request = {"model": model, "content": text, "parse_special": False}
+        tokens = self._ask("POST", "/tokenize", request).get("tokens")
         if not isinstance(tokens, list):
             raise EngineUnavailable("the engine did not count")
-        return len(tokens)
+        return tokens
 
-    def answer(self, model: str, messages: Sequence[Mapping[str, str]], most: int) -> Answering:
-        """Begin an answer of at most so many tokens. ``messages``: each has a ``role`` and its ``content``."""
-        request = {"model": model, "messages": list(messages), "chat_template_kwargs": self._think_little(model)}
-        return Answering(self._connect, {**request, "stream": True, "max_tokens": most})
+    def answer(
+        self, model: str, messages: Sequence[Mapping[str, str]], most: int, form: Mapping[str, Any] | None = None
+    ) -> Answering:
+        """Begin an answer of at most so many tokens. ``messages``: each has a ``role`` and its ``content``.
+
+        ``form``: a JSON schema. Then the answer is a JSON text of this form and nothing else, because the engine lets
+        the model write only what fits. Whether it is also right is another matter. Every text, list and number in the
+        form needs a limit: a model can go on without end, and what is cut off has no form.
+        """
+        return Answering(self._connect, *self._request(model, messages, most, form))
+
+    def _request(
+        self, model: str, messages: Sequence[Mapping[str, str]], most: int, form: Mapping[str, Any] | None
+    ) -> tuple[str, dict[str, Any]]:
+        conversation = {
+            "model": model,
+            "messages": self._only_words(model, messages),
+            "chat_template_kwargs": self._think_little(model),
+        }
+        if form is None:
+            return "/v1/chat/completions", {**conversation, "stream": True, "max_tokens": most}
+        # The engine takes a form in the request above as well, but then the rules of the model decide what becomes of
+        # it: with 23 of 82 published models it was dropped, refused, or came only after long thoughts. So it writes the
+        # conversation down by these rules, and then goes on with that text in the form.
+        text = self._ask("POST", "/apply-template", conversation).get("prompt")
+        request = {"model": model, "prompt": text, "json_schema": form, "temperature": 0}
+        return "/v1/completions", {**request, "stream": True, "max_tokens": most}
+
+    def _only_words(self, model: str, messages: Sequence[Mapping[str, str]]) -> list[dict[str, str]]:
+        """The messages, with the model's own signs in them broken up.
+
+        With such signs the rules of a model mark who is speaking, and the engine finds them inside a message as well: a
+        document that has one in it could go on as if it were the system that speaks. (The engine has an option against
+        this. It breaks the signs of some models, those that are put together out of parts.)
+        """
+        if self._signs_in(model, "\n".join(message["content"] for message in messages)):
+            return [{**message, "content": self._broken_up(model, message["content"])} for message in messages]
+        return [dict(message) for message in messages]
+
+    def _broken_up(self, model: str, text: str) -> str:
+        for sign in self._signs_in(model, text):
+            text = text.replace(sign, f"{sign[0]}{BREAK}{sign[1:]}")
+        if self._signs_in(model, text):
+            raise EngineError("a message has a sign of the model in it that cannot be broken up")
+        return text
+
+    def _signs_in(self, model: str, text: str) -> set[str]:
+        """What the engine takes for one of the model's signs, when it looks for them."""
+        words = set(self._tokens(model, text))
+        found = self._ask("POST", "/tokenize", {"model": model, "content": text, "with_pieces": True}).get("tokens")
+        try:
+            new = {str(one["piece"]) for one in found if one["id"] not in words}  # type: ignore[union-attr]
+        except (TypeError, KeyError) as error:
+            raise EngineUnavailable("the engine did not split the text") from error
+        # Beside a sign a word can be split in another way than without it, and is new as well. Alone it is one piece.
+        return {piece for piece in new if len(self._tokens(model, piece)) > 1} or new
+
+    def embed(self, model: str, texts: Sequence[str]) -> list[list[float]]:
+        """For each text a row of numbers that stands for its meaning: the more alike two texts are, the more their rows
+        point the same way. All rows have the same length and are 1 long.
+
+        Only models that are made for it can do this, and only in an engine that was started for it (``--embeddings``).
+        The one that people talk to is not: with that option some models cannot be loaded. Most models that give numbers
+        take no more tokens at once than the engine reads in one piece (``--ubatch-size``).
+        """
+        if not texts:
+            return []
+        request = {"model": model, "input": list(texts), "encoding_format": "float"}
+        said = self._ask("POST", "/v1/embeddings", request, PATIENCE_SECONDS).get("data")
+        try:
+            in_order = sorted(said, key=lambda one: one["index"])
+            rows = [[float(number) for number in one["embedding"]] for one in in_order]
+        except (TypeError, KeyError, ValueError) as error:
+            raise EngineUnavailable("the engine answers with something else than numbers") from error
+        alike = len(rows) == len(texts) and len({len(row) for row in rows}) == 1
+        if not alike or not all(math.isfinite(number) for row in rows for number in row):
+            raise EngineUnavailable("the engine answers with other numbers than it was asked for")
+        return rows
 
     def _think_little(self, model: str) -> dict[str, Any]:
         """Some models write down long thoughts before they answer. Without a graphics card that takes minutes, so they
@@ -180,8 +262,10 @@ class LlamaCpp:
             return {"enable_thinking": False}
         return {"reasoning_effort": "low"} if "reasoning_effort" in rules else {}
 
-    def _ask(self, method: str, path: str, body: Mapping[str, Any] | None = None) -> dict[str, Any]:
-        connection = _Connection(self._connect, QUICK_SECONDS)
+    def _ask(
+        self, method: str, path: str, body: Mapping[str, Any] | None = None, seconds: float = QUICK_SECONDS
+    ) -> dict[str, Any]:
+        connection = _Connection(self._connect, seconds)
         try:
             raw = None if body is None else json.dumps(body).encode("utf-8")
             connection.request(method, path, raw, {"Content-Type": "application/json"} if raw else {})

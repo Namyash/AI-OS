@@ -16,6 +16,7 @@ from model_runtime.store.drives import MAX_MODELS, Drives
 from model_runtime.tests.known_models import build
 from model_runtime.tests.model_writer import head
 from model_runtime.tests.store_support import GIB, TOY, Computer
+from model_runtime.tests.toy_model import GIVES_NUMBERS, ONLY_GUESSES, toy_model
 
 
 @pytest.fixture
@@ -61,6 +62,13 @@ def test_a_model_that_does_not_fit_into_the_memory_can_be_brought_in_all_the_sam
     assert toy["message"].startswith("This model is too large for this computer")
 
 
+def test_a_model_one_cannot_talk_to_can_be_brought_in_but_says_so_before(computer: Computer) -> None:
+    computer.insert({"numbers.gguf": toy_model(more=GIVES_NUMBERS)})
+    numbers = models(computer)["numbers.gguf"]
+    assert (numbers["fit"], numbers["reason"], numbers["name"]) == (None, None, "Toy model")
+    assert numbers["message"].startswith("This model does not talk.")
+
+
 def test_a_computer_that_does_not_say_what_it_has_is_no_reason_to_refuse_a_model(computer: Computer) -> None:
     def silent() -> Machine:
         raise MachineError("This computer does not say what it has.")
@@ -74,8 +82,16 @@ def test_a_computer_that_does_not_say_what_it_has_is_no_reason_to_refuse_a_model
 def test_what_cannot_be_brought_in_says_why(computer: Computer, monkeypatch: pytest.MonkeyPatch) -> None:
     values, weights = build("Llama 3.2 1B", dictionary=False)
     adapter = head({**values, "general.type": "adapter"}, weights)
+    helper = toy_model(more=ONLY_GUESSES)
     computer.insert(
-        {"toy.gguf": TOY, "letter.gguf": b"Dear Sir", "cut.gguf": TOY[:-100], "adapter.gguf": adapter, "here.gguf": TOY}
+        {
+            "toy.gguf": TOY,
+            "letter.gguf": b"Dear Sir",
+            "cut.gguf": TOY[:-100],
+            "adapter.gguf": adapter,
+            "helper.gguf": helper,
+            "here.gguf": TOY,
+        }
     )
     (computer.models / "here.gguf").write_bytes(b"")
     found = models(computer)
@@ -84,6 +100,7 @@ def test_what_cannot_be_brought_in_says_why(computer: Computer, monkeypatch: pyt
         "letter.gguf": "not-a-model",
         "cut.gguf": "cut-off",
         "adapter.gguf": "other-kind",
+        "helper.gguf": "other-kind",
         "here.gguf": "already-there",
     }
     assert all(model["message"].endswith(".") for model in found.values())

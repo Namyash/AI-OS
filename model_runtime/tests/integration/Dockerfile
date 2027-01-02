@@ -5,7 +5,7 @@ FROM ${ENGINE} AS engine
 FROM debian:trixie-slim AS service
 RUN apt-get update \
     && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-        curl dbus iproute2 procps python3 qemu-user systemd systemd-sysv util-linux \
+        curl dbus iproute2 procps python3 python3-pydantic qemu-user systemd systemd-sysv util-linux \
     && rm -rf /var/lib/apt/lists/*
 # The container has the rights of the computer it runs on, so what would change that computer stays off: kernel settings, a login
 # on its first screen, programs for foreign processors.
