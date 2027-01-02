@@ -1,0 +1,23 @@
+# AppArmor profile for pai-download (M5.1). Starts in complain mode; only service allowed outbound HTTPS.
+abi <abi/4.0>,
+include <tunables/global>
+
+profile pai-download /opt/pai/model_runtime/downloads/** flags=(complain) {
+  include <abstractions/base>
+  include <abstractions/python>
+  include <abstractions/nameservice>
+  include <abstractions/ssl_certs>
+
+  network inet stream,
+  network inet6 stream,
+
+  /opt/pai/model_runtime/** r,
+  /opt/pai/helper_service/** r,
+  /var/lib/pai-download-state/** rwk,
+  /run/pai-download.sock rwk,
+
+  deny /var/lib/pai/** rwx,
+  deny /var/lib/pai-models/** w,
+  deny /etc/shadow r,
+  deny /root/** rwx,
+}

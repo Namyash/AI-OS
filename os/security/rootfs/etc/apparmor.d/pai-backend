@@ -1,0 +1,24 @@
+# AppArmor profile for pai-backend (M5.1). Starts in complain mode until verified on booted image.
+abi <abi/4.0>,
+include <tunables/global>
+
+profile pai-backend /usr/bin/python3* flags=(complain) {
+  include <abstractions/base>
+  include <abstractions/python>
+
+  /opt/pai/** r,
+  /var/lib/pai/** rwk,
+  /run/pai/** rwk,
+  /var/lib/pai-models/** r,
+  /var/lib/pai-download-state/** r,
+
+  /run/pai-llm/engine.sock rw,
+  /run/pai-models.sock rw,
+  /run/pai-download.sock rw,
+  /run/pai-install-helper.sock rw,
+
+  # Deny direct access to other services' private state.
+  deny /etc/shadow r,
+  deny /root/** rwx,
+  deny /var/lib/pai-models/** w,
+}

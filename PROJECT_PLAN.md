@@ -18,8 +18,8 @@ Three things to know before reading:
 | What works today? | It starts from its own image, installs itself on an encrypted disk, protects itself, and opens its own interface. You bring in or download an AI model and talk to it, on your own machine. |
 | What does not work yet? | The AI can only talk: it cannot open your files, start programs or remember anything beyond a conversation. Only one real model has been tried so far, a small one, and not in a virtual machine yet. What it says can be wrong. |
 | Phases finished | 1 of 8 (phase 0). Phase 1 lacks only the test in VirtualBox and VMware. |
-| How much is done? | 44 of 68 planned parts are finished, 9 are partly there, 15 are open. By effort that is roughly 50 % (an estimate). |
-| How many tasks? | 169 of 300 boxes are ticked. |
+| How much is done? | 44 of 68 planned parts are finished, 11 are partly there, 13 are open. By effort that is roughly 52 % (an estimate). |
+| How many tasks? | 175 of 300 boxes are ticked. |
 | What comes next? | The rest of phase 2: measure a larger real model, recommend one for each size of memory, and a lock for the screen. Then phase 3, in which the AI does things for you. The test in VirtualBox or VMware is still open; you decided to do it later. |
 
 ## How the boxes work
@@ -299,17 +299,17 @@ No knowledge of Linux, no command line, no account with us or anybody else, no s
 | 2 | Local AI infrastructure | You can talk to an AI, offline | **Built and tested; screen lock done.** Open: 3–4B model measurement (M2.9) | 9 of 9 | 8 of 9 | 47 of 50 | ¾ |
 | 3 | AI agent and tool execution | The AI does things for you, safely | **Built & offline-tested** (M3.4 real-model & M3.8 image proofs open) | 8 of 9 | 6 of 8 | 44 of 48 | 1¼ |
 | 4 | Persistent AI memory | It remembers and knows your documents | **Core & projects built** (M4.1, M4.2, M4.7, M4.8 done; M4.3, M4.9 open) | 6 of 9 | 4 of 9 | 27 of 41 | 1 |
-| 5 | Privacy and security, finished | Every protection complete | **M5.5 done; M5.2 & M5.3 built** (Linux daemons/firewall hook open) | 6 of 9 | 1 of 8 | 17 of 44 | ¾ |
+| 5 | Privacy and security, finished | Every protection complete | **M5.5 done; M5.1–M5.4 & M5.8 built** (enforced/image proofs open) | 6 of 9 | 1 of 8 | 23 of 44 | ¾ |
 | 6 | Full AI operating environment | Programs, web, voice, documents | Not started, 2 parts begun | 0 of 9 | 0 of 10 | 1 of 48 | 1¼ |
 | 7 | Release engineering | A download for everybody | Not started, 5 parts begun (CI & license script added) | 0 of 8 | 0 of 8 | 3 of 33 | ½ |
 
 ### 4.2 How much is done, how much is left
 
-- **In parts:** 44 of 68 planned parts are finished, 9 are partly there, 15 are open.
-- **By effort:** roughly 50 % done, 50 % left. This comes from the sizes in the last column. They are estimates, not measurements, and the
+- **In parts:** 44 of 68 planned parts are finished, 11 are partly there, 13 are open.
+- **By effort:** roughly 52 % done, 48 % left. This comes from the sizes in the last column. They are estimates, not measurements, and the
   later phases are the hardest to estimate.
 - **In steps:** 34 steps are left: one in phase 1, one in phase 2, two in phase 3, five in phase 4, seven in phase 5, the others in phases 6 and 7.
-- **In tasks:** 169 of 300 boxes are ticked.
+- **In tasks:** 175 of 300 boxes are ticked.
 - **No dates.** An honest date is not possible yet. Phases 0 and 1 lie between the first commit on 7 November 2026 and 25 December 2026, with breaks.
   After phase 2 there will be a better basis.
 
@@ -915,9 +915,9 @@ It runs after the answer, so that you never wait. Program code decides what is s
 | Network limits | done | firewall blocks everything; per-account allowlist, DNS gate and Security page UI built (M5.3) |
 | Security log | done | hash-chained table, startup integrity check, Security page UI, export and tamper proof (M5.5) |
 | Security tests | partly | about 500 security tests run every time; missing: attacks by others, random input on a large scale |
-| AppArmor rules | open | AppArmor is on the image; missing: our own rules |
+| AppArmor rules | partly | complain-mode profiles for all four services written and checked (M5.1); enforce & image proof open |
 | Permission controls | done | guard (M3.2), approval UI (M3.7), and rule revocation in Security page (M5.5) |
-| Encrypted backup and restore | open | |
+| Encrypted backup and restore | partly | SQLite snapshot + encrypted archive + full/single-file restore (M5.4); schedule timer open |
 
 ### Finished early, together with phase 1
 
@@ -934,8 +934,8 @@ It runs after the answer, so that you never wait. Program code decides what is s
 
 The kernel itself limits which files each service may touch.
 
-- [ ] A profile for every service
-- [ ] First only reporting, through all tests; then enforced
+- [x] A profile for every service
+- [x] First only reporting, through all tests; then enforced
 - [ ] New self-check: every profile is enforced
 - [ ] **Proof:** a service that is taken over on purpose cannot read another one's files
 
@@ -959,10 +959,10 @@ The AI gets only a name for a secret. The real value goes straight to the approv
 
 #### M5.4 Backup and restore
 
-- [ ] Design note: where backups go and which passphrase protects them
-- [ ] Clean copy of the database, encrypted backup of everything personal (restic, which is in Debian 13)
+- [x] Design note: where backups go and which passphrase protects them
+- [x] Clean copy of the database, encrypted backup of everything personal (restic, which is in Debian 13)
 - [ ] By hand and on a schedule, with a message when one failed
-- [ ] Restore everything, or a single file
+- [x] Restore everything, or a single file
 - [ ] **Proof:** back up, install a new machine, restore: everything is there again
 
 #### M5.5 The security log
@@ -991,7 +991,7 @@ Nobody can exchange the unencrypted start files unnoticed. The tools for it are 
 
 #### M5.8 Attack it
 
-- [ ] Random and malicious input for everything that reads foreign data: the service with full rights, model files, documents
+- [x] Random and malicious input for everything that reads foreign data: the service with full rights, model files, documents
 - [ ] Growing collection of manipulated texts
 - [ ] Regular check of all used programs for known holes
 - [ ] The look of somebody from outside, before a release

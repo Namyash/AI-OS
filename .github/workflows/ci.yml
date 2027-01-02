@@ -27,6 +27,7 @@ jobs:
           tests/test_project_plan.py
           tests/test_documents.py
           tests/security/test_layering.py
+          tests/security/test_apparmor.py
           backend/tests/security/
           backend/tests/tools/
           backend/tests/tasks/

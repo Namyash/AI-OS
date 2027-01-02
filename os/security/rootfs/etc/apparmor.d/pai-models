@@ -1,0 +1,19 @@
+# AppArmor profile for pai-models (M5.1). Starts in complain mode; no network, manages model folder only.
+abi <abi/4.0>,
+include <tunables/global>
+
+profile pai-models /opt/pai/model_runtime/** flags=(complain) {
+  include <abstractions/base>
+  include <abstractions/python>
+
+  /opt/pai/model_runtime/** r,
+  /opt/pai/helper_service/** r,
+  /var/lib/pai-models/** rwk,
+  /run/pai-models.sock rwk,
+
+  deny network,
+  deny /var/lib/pai/** rwx,
+  deny /var/lib/pai-download-state/** rwx,
+  deny /etc/shadow r,
+  deny /root/** rwx,
+}

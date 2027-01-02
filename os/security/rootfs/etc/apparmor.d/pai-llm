@@ -1,0 +1,19 @@
+# AppArmor profile for pai-llm (M5.1). Starts in complain mode; strictly no network and no backend data.
+abi <abi/4.0>,
+include <tunables/global>
+
+profile pai-llm /opt/pai/llm/** flags=(complain) {
+  include <abstractions/base>
+
+  /opt/pai/llm/** rmix,
+  /var/lib/pai-models/** r,
+  /run/pai-llm/** rwk,
+
+  # Deny all network sockets and other services' files.
+  deny network,
+  deny /var/lib/pai/** rwx,
+  deny /var/lib/pai-download-state/** rwx,
+  deny /etc/shadow r,
+  deny /root/** rwx,
+  deny /tmp/** wx,
+}
