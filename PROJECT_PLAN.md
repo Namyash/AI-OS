@@ -19,7 +19,7 @@ Three things to know before reading:
 | What does not work yet? | The AI can only talk: it cannot open your files, start programs or remember anything beyond a conversation. Only one real model has been tried so far, a small one, and not in a virtual machine yet. What it says can be wrong. |
 | Phases finished | 1 of 8 (phase 0). Phase 1 lacks only the test in VirtualBox and VMware. |
 | How much is done? | 46 of 68 planned parts are finished, 12 are partly there, 10 are open. By effort that is roughly 56 % (an estimate). |
-| How many tasks? | 185 of 300 boxes are ticked. |
+| How many tasks? | 189 of 300 boxes are ticked. |
 | What comes next? | The rest of phase 2: measure a larger real model, recommend one for each size of memory, and a lock for the screen. Then phase 3, in which the AI does things for you. The test in VirtualBox or VMware is still open; you decided to do it later. |
 
 ## How the boxes work
@@ -300,7 +300,7 @@ No knowledge of Linux, no command line, no account with us or anybody else, no s
 | 3 | AI agent and tool execution | The AI does things for you, safely | **Built & offline-tested** (M3.4 real-model & M3.8 image proofs open) | 8 of 9 | 6 of 8 | 44 of 48 | 1¼ |
 | 4 | Persistent AI memory | It remembers and knows your documents | **Core & projects built** (M4.1, M4.2, M4.7, M4.8 done; M4.3, M4.9 open) | 6 of 9 | 4 of 9 | 27 of 41 | 1 |
 | 5 | Privacy and security, finished | Every protection complete | **M5.5 done; M5.1–M5.4 & M5.8 built** (enforced/image proofs open) | 6 of 9 | 1 of 8 | 23 of 44 | ¾ |
-| 6 | Full AI operating environment | Programs, web, voice, documents | M6.6, M6.7, M6.8 & M6.3 core built | 1 of 9 | 1 of 10 | 10 of 48 | 1¼ |
+| 6 | Full AI operating environment | Programs, web, voice, documents | M6.2–M6.4, M6.6–M6.8 core built | 1 of 9 | 1 of 10 | 14 of 48 | 1¼ |
 | 7 | Release engineering | A download for everybody | CI, license script & backup guide added | 1 of 8 | 0 of 8 | 4 of 33 | ½ |
 
 ### 4.2 How much is done, how much is left
@@ -309,7 +309,7 @@ No knowledge of Linux, no command line, no account with us or anybody else, no s
 - **By effort:** roughly 56 % done, 44 % left. This comes from the sizes in the last column. They are estimates, not measurements, and the
   later phases are the hardest to estimate.
 - **In steps:** 33 steps are left: one in phase 1, one in phase 2, two in phase 3, five in phase 4, seven in phase 5, nine in phase 6, eight in phase 7.
-- **In tasks:** 185 of 300 boxes are ticked.
+- **In tasks:** 189 of 300 boxes are ticked.
 - **No dates.** An honest date is not possible yet. Phases 0 and 1 lie between the first commit on 7 November 2026 and 25 December 2026, with breaks.
   After phase 2 there will be a better basis.
 
@@ -1046,9 +1046,9 @@ Today the screen shows exactly one program (that is what `cage` does). To run ot
 Playwright steers the browser that is already there. It is not in Debian 13 and is built in with a fixed version.
 
 - [ ] Playwright on the image, with an account and a browser profile of its own
-- [ ] Permission for every website
+- [x] Permission for every website
 - [ ] Tools: search, open, read, fill in (always asks), download
-- [ ] Downloads wait in a separate folder until you accept them
+- [x] Downloads wait in a separate folder until you accept them
 - [ ] **Proof:** a web page with hidden orders leads to no action without your permission
 
 #### M6.3 Documents and personal knowledge
@@ -1065,8 +1065,8 @@ whisper.cpp understands, Piper speaks, both on your machine. Neither is in Debia
 Our recipes switch the virtual machine's sound off; you must switch it on for this.
 
 - [ ] Sound on the image; the microphone listens only while you hold a key
-- [ ] Speech becomes text
-- [ ] Text becomes speech
+- [x] Speech becomes text
+- [x] Text becomes speech
 - [ ] Interface: speak button, a clear sign while it listens, stop
 - [ ] **Proof:** understanding and delay are measured on a real virtual machine, and no recording is kept
 
