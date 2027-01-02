@@ -6,6 +6,8 @@ import { StatusBar } from './components/StatusBar';
 import { ConversationView } from './features/conversation/ConversationView';
 import { EarlierPage } from './features/conversation/EarlierPage';
 import { InstallWizard } from './features/install/InstallWizard';
+import { LockScreen } from './features/lock/LockScreen';
+import { LockSettingsPage } from './features/lock/LockSettingsPage';
 import { ModelsPage } from './features/model/ModelsPage';
 import { describeModel } from './features/model/modelStatus';
 import { useAssistant } from './hooks/useAssistant';
@@ -13,6 +15,7 @@ import { useBackendHealth } from './hooks/useBackendHealth';
 import { useBrowserOnline } from './hooks/useBrowserOnline';
 import { useConversation } from './hooks/useConversation';
 import { useInstaller } from './hooks/useInstaller';
+import { useScreenLock } from './hooks/useScreenLock';
 import type { ApiClient } from './services/api-client';
 
 /**
@@ -30,12 +33,16 @@ export function App({ client }: { client: ApiClient }) {
   const installer = useInstaller(client);
   const { assistant, refresh, use, stopUsing } = useAssistant(client);
   const conversation = useConversation(client, refresh);
-  const [surface, setSurface] = useState<'conversation' | 'earlier' | 'models'>('conversation');
+  const screenLock = useScreenLock(client);
+  const [surface, setSurface] = useState<'conversation' | 'earlier' | 'models' | 'lock'>('conversation');
 
   const model = describeModel(assistant);
   const toConversation = () => setSurface('conversation');
 
   const mainSurface = () => {
+    if (screenLock.status?.locked === true) {
+      return <LockScreen controls={screenLock} />;
+    }
     if (installer.status === 'ready') {
       const { state, contact, refresh: askAgain } = installer;
       return <InstallWizard client={client} state={state} contact={contact} refresh={askAgain} />;
@@ -51,6 +58,11 @@ export function App({ client }: { client: ApiClient }) {
             controls={conversation}
             onOpenModels={() => setSurface('models')}
             onOpenEarlier={() => setSurface('earlier')}
+            onOpenLock={() => setSurface('lock')}
+            lockEnabled={screenLock.status?.enabled ?? false}
+            onLockNow={() => {
+              void screenLock.lock();
+            }}
           />
         );
       case 'earlier':
@@ -75,6 +87,8 @@ export function App({ client }: { client: ApiClient }) {
             onBack={toConversation}
           />
         );
+      case 'lock':
+        return <LockSettingsPage controls={screenLock} onBack={toConversation} />;
     }
   };
 

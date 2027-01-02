@@ -54,7 +54,7 @@ describe('App shell: truthful state', () => {
     expect(screen.queryByText('Backend connected')).not.toBeInTheDocument();
     // A 401 is not hammered: every question is asked once; the next ones come much later.
     const asked = fetch.mock.calls.map(([url]) => new URL(url).pathname);
-    expect(asked.sort()).toEqual(['/health', '/v1/assistant', '/v1/install/state']);
+    expect(asked.sort()).toEqual(['/health', '/v1/assistant', '/v1/install/state', '/v1/lock']);
   });
 
   it('labels the network state as reported by the browser and follows it', async () => {
@@ -234,7 +234,7 @@ describe('App shell: conversation and composer', () => {
     expect(screen.queryByRole('navigation')).not.toBeInTheDocument();
     expect(screen.queryAllByRole('link')).toHaveLength(0);
     const buttons = screen.getAllByRole('button').map((button) => button.textContent);
-    expect(buttons).toEqual(['Models', 'Send', 'Earlier conversations']);
+    expect(buttons).toEqual(['Models', 'Send', 'Earlier conversations', 'Screen lock']);
     expect(screen.getAllByRole('textbox')).toHaveLength(1);
   });
 

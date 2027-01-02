@@ -175,3 +175,14 @@ class AssistantBusy(AppError):
 class MessageRefused(Refused):
     code = "message_refused"
     message = "This message cannot be answered"
+
+
+class ScreenLocked(AppError):
+    status = 423
+    code = "screen_locked"
+    message = "The screen is locked"
+
+
+class LockRefused(Refused):
+    code = "lock_refused"
+    message = "That screen lock change was refused"

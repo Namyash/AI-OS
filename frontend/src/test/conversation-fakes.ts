@@ -129,6 +129,8 @@ function respond(backend: FakeBackend, route: string, body: unknown, signal?: Ab
       return jsonResponse({ available: false });
     case 'GET /v1/assistant':
       return jsonResponse(backend.assistant);
+    case 'GET /v1/lock':
+      return jsonResponse({ enabled: false, locked: false, idle_minutes: 15, retry_after_seconds: 0 });
     case 'GET /v1/conversations':
       return jsonResponse({ conversations: backend.conversations.map(({ messages: _, ...rest }) => rest) });
     case 'POST /v1/messages':

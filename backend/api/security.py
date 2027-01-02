@@ -26,6 +26,7 @@ the query string, so a token-guessing attempt leaves a trace without the log hol
 from __future__ import annotations
 
 import logging
+from collections.abc import Callable
 
 from starlette.types import ASGIApp, Receive, Scope, Send
 
@@ -33,7 +34,7 @@ from backend.api.auth import CALLER_STATE_KEY, Caller, Credential, TokenAuthenti
 from backend.api.errors import error_response
 from backend.api.sessions import SESSION_COOKIE_NAME, SessionStore
 from backend.core.config import host_literal
-from backend.core.errors import AppError, ForbiddenOrigin, InvalidHost, Unauthorized
+from backend.core.errors import AppError, ForbiddenOrigin, InvalidHost, ScreenLocked, Unauthorized
 
 logger = logging.getLogger(__name__)
 
@@ -97,14 +98,35 @@ def allowed_host_headers(bind_host: str, port: int) -> frozenset[str]:
     return frozenset(f"{name}:{port}" for name in (*LOOPBACK_HOST_NAMES, host_literal(bind_host)))
 
 
+def _allowed_while_locked(scope: Scope) -> bool:
+    """What may still answer while the screen is locked: enough to render the lock screen and unlock it."""
+    if scope["type"] != "http":
+        return False
+    method = scope["method"]
+    path = scope["path"]
+    if method in {"GET", "HEAD"}:
+        if path in {"/health", "/v1/lock"}:
+            return True
+        return path != "/openapi.json" and path != "/v1" and not path.startswith("/v1/")
+    return (method == "POST" and path == "/v1/lock/unlock") or (method == "DELETE" and path == "/v1/session")
+
+
 class BoundaryGuard:
     def __init__(
-        self, app: ASGIApp, *, host: str, port: int, authenticator: TokenAuthenticator, sessions: SessionStore
+        self,
+        app: ASGIApp,
+        *,
+        host: str,
+        port: int,
+        authenticator: TokenAuthenticator,
+        sessions: SessionStore,
+        is_locked: Callable[[], bool] | None = None,
     ) -> None:
         self._app = app
         self._allowed_hosts = allowed_host_headers(host, port)
         self._authenticator = authenticator
         self._sessions = sessions
+        self._is_locked = is_locked
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] not in {"http", "websocket"}:  # lifespan
@@ -112,9 +134,12 @@ class BoundaryGuard:
             return
         outcome = self._check(scope)
         if isinstance(outcome, Caller):
-            scope.setdefault("state", {})[CALLER_STATE_KEY] = outcome
-            await self._app(scope, receive, send)
-            return
+            if self._is_locked is not None and self._is_locked() and not _allowed_while_locked(scope):
+                outcome = ScreenLocked()
+            else:
+                scope.setdefault("state", {})[CALLER_STATE_KEY] = outcome
+                await self._app(scope, receive, send)
+                return
         logger.warning("request rejected", extra={"reason": outcome.code})
         if scope["type"] == "websocket":
             await send({"type": "websocket.close", "code": _WEBSOCKET_POLICY_VIOLATION})

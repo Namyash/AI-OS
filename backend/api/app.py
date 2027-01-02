@@ -18,6 +18,7 @@ from backend.api.errors import install_error_handlers
 from backend.api.health import health_router
 from backend.api.install import install_router
 from backend.api.models import models_router
+from backend.api.screen_lock import screen_lock_router
 from backend.api.security import BoundaryGuard
 from backend.api.sessions import SessionStore, session_router
 from backend.api.static import install_static_ui
@@ -34,6 +35,7 @@ from backend.llm.talk import Talk
 from backend.llm.trial import Trial
 from backend.llm.turn import Turn
 from backend.memory.conversations import Conversations
+from backend.security.screen_lock import ScreenLock
 from model_runtime.adapters.llama_cpp import LlamaCpp, at_socket
 
 logger = logging.getLogger(__name__)
@@ -90,6 +92,7 @@ def create_app(
     assistant = Assistant(engine, library, settings.database_path, when_ready=Trial(engine, library, turn).run)
     conversations = Conversations(settings.database_path)
     talk = Talk(engine, assistant, conversations, turn)
+    screen_lock = ScreenLock(settings.database_path)
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
@@ -103,11 +106,17 @@ def create_app(
     # The interactive docs UIs are off; /openapi.json stays, behind the same guard as every other path.
     app = FastAPI(title="Private AI OS backend", version=__version__, lifespan=lifespan, docs_url=None, redoc_url=None)
     app.add_middleware(
-        BoundaryGuard, host=settings.host, port=settings.port, authenticator=authenticator, sessions=sessions
+        BoundaryGuard,
+        host=settings.host,
+        port=settings.port,
+        authenticator=authenticator,
+        sessions=sessions,
+        is_locked=screen_lock.is_locked,
     )
     install_error_handlers(app)
     app.include_router(health_router(settings.database_path))
     app.include_router(session_router(sessions))
+    app.include_router(screen_lock_router(screen_lock))
     app.include_router(install_router(install_helper or SocketHelper(settings.install_socket)))
     app.include_router(models_router(store, library))
     app.include_router(downloads_router(downloads_helper or SocketHelper(settings.downloads_socket), downloads))

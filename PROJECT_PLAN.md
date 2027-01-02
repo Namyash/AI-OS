@@ -18,8 +18,8 @@ Three things to know before reading:
 | What works today? | It starts from its own image, installs itself on an encrypted disk, protects itself, and opens its own interface. You bring in or download an AI model and talk to it, on your own machine. |
 | What does not work yet? | The AI can only talk: it cannot open your files, start programs or remember anything beyond a conversation. Only one real model has been tried so far, a small one, and not in a virtual machine yet. What it says can be wrong. |
 | Phases finished | 1 of 8 (phase 0). Phase 1 lacks only the test in VirtualBox and VMware. |
-| How much is done? | 27 of 68 planned parts are finished, 10 are partly there, 31 are open. By effort that is roughly 25 % (an estimate). |
-| How many tasks? | 81 of 300 boxes are ticked. |
+| How much is done? | 30 of 68 planned parts are finished, 11 are partly there, 27 are open. By effort that is roughly 30 % (an estimate). |
+| How many tasks? | 99 of 300 boxes are ticked. |
 | What comes next? | The rest of phase 2: measure a larger real model, recommend one for each size of memory, and a lock for the screen. Then phase 3, in which the AI does things for you. The test in VirtualBox or VMware is still open; you decided to do it later. |
 
 ## How the boxes work
@@ -296,8 +296,8 @@ No knowledge of Linux, no command line, no account with us or anybody else, no s
 |---|---|---|---|---|---|---|---|
 | 0 | Architecture and feasibility | The design of everything | **Done** | 8 of 8 | none | 8 of 8 | ¼ |
 | 1 | Bootable Linux foundation | A secure system that installs itself | **Built and tested in the emulator.** Open: VirtualBox and VMware | 7 of 7 | 6 of 7 | 22 of 28 | 1 |
-| 2 | Local AI infrastructure | You can talk to an AI, offline | **You can talk to a model.** Open: which model to recommend, the lock of the screen | 9 of 9 | 7 of 9 | 43 of 50 | ¾ |
-| 3 | AI agent and tool execution | The AI does things for you, safely | Not started, designed | 0 of 9 | 0 of 8 | 0 of 48 | 1¼ |
+| 2 | Local AI infrastructure | You can talk to an AI, offline | **Built and tested; screen lock done.** Open: 3–4B model measurement (M2.9) | 9 of 9 | 8 of 9 | 47 of 50 | ¾ |
+| 3 | AI agent and tool execution | The AI does things for you, safely | **Started: M3.1 tools & M3.2 guard done** | 3 of 9 | 2 of 8 | 14 of 48 | 1¼ |
 | 4 | Persistent AI memory | It remembers and knows your documents | Not started, designed | 0 of 9 | 0 of 9 | 0 of 41 | 1 |
 | 5 | Privacy and security hardening | Every protection complete | 3 parts done early, 3 partly | 3 of 9 | 0 of 8 | 6 of 44 | ¾ |
 | 6 | Full AI operating environment | Programs, web, voice, documents | Not started, 2 parts begun | 0 of 9 | 0 of 10 | 1 of 48 | 1¼ |
@@ -305,11 +305,11 @@ No knowledge of Linux, no command line, no account with us or anybody else, no s
 
 ### 4.2 How much is done, how much is left
 
-- **In parts:** 27 of 68 planned parts are finished, 10 are partly there, 31 are open.
-- **By effort:** roughly 25 % done, 75 % left. This comes from the sizes in the last column. They are estimates, not measurements, and the
+- **In parts:** 30 of 68 planned parts are finished, 11 are partly there, 27 are open.
+- **By effort:** roughly 30 % done, 70 % left. This comes from the sizes in the last column. They are estimates, not measurements, and the
   later phases are the hardest to estimate.
-- **In steps:** 46 steps are left: one in phase 1, the others in the phases 2 to 7.
-- **In tasks:** 81 of 300 boxes are ticked.
+- **In steps:** 43 steps are left: one in phase 1, one in phase 2, the others in phases 3 to 7.
+- **In tasks:** 99 of 300 boxes are ticked.
 - **No dates.** An honest date is not possible yet. Phases 0 and 1 lie between the first commit on 7 November 2026 and 25 December 2026, with breaks.
   After phase 2 there will be a better basis.
 
@@ -442,7 +442,7 @@ A box is ticked when you have decided.
   standard licence, not a text of our own.
 - [x] **Which model licences are acceptable?** Decided on 26 December 2026: any model may be downloaded. The page shows its licence before the download, and what it allows is
   for you to judge.
-- [ ] **Lock the screen after a pause?** Needed for step M2.8. I recommend yes, with a short code of its own. The passphrase stays for the start.
+- [x] **Lock the screen after a pause?** Decided on 2 January 2027: yes, with a short numeric PIN (4–12 digits). The disk passphrase stays for boot.
 - [ ] **Which keyboards and languages first?** Needed for step M6.7, better already in phase 2. I recommend at least the choice of the keyboard on the first
   installation page, because the passphrase depends on it.
 - [ ] **How are updates undone?** Needed before the first people install it for real. I recommend two system areas on the disk, so that a broken update switches
@@ -656,10 +656,10 @@ One large model at a time.
 What happens when you leave the machine switched on? Proposal: the screen locks after a pause and opens with a short code. The disk's passphrase stays for
 the start.
 
-- [ ] Your decision and a design note
-- [ ] Choosing and changing the code
-- [ ] Lock after a pause and on request; waiting time after wrong codes
-- [ ] **Proof:** a locked screen shows nothing and answers nothing
+- [x] Your decision and a design note
+- [x] Choosing and changing the code
+- [x] Lock after a pause and on request; waiting time after wrong codes
+- [x] **Proof:** a locked screen shows nothing and answers nothing
 
 #### M2.9 Proof of the whole phase
 
@@ -686,11 +686,11 @@ will happen. There is a page with all tasks.
 | Part | State | What already exists |
 |---|---|---|
 | Orchestrator (the conductor of a task) | open | the design with all steps |
-| Tool registry | open | the contract every tool must fulfil |
+| Tool registry | done | contract, registry and JSON schema export (M3.1) |
 | Planning | open | answers in a fixed form, forced on any model (M2.6) |
-| Permissions | open | the four levels; database rules that refuse a dangerous step without approval |
-| File tools | open | |
-| System information tools | open | |
+| Permissions | done | guard, four levels, scoped rules, monotonic taint tracking, single-use approvals and hash-chained audit log (M3.2) |
+| File tools | partly | read-only tools confined to allowed roots (M3.1); write tools come in M3.5 |
+| System information tools | done | memory, processor, disk and processes (M3.1) |
 | Tools for installing programs | open | |
 | Task history | open | the tables for tasks, steps, executions and approvals |
 | Recovery after errors | open | the design; the database knows "interrupted" tasks |
@@ -713,23 +713,23 @@ The complete design is in [TOOL_EXECUTION_MODEL.md](docs/architecture/TOOL_EXECU
 
 #### M3.1 The tool contract and the tools that only look
 
-- [ ] Design note for the whole phase: with whose rights are your files handled?
-- [ ] Contract for every tool: inputs, level, preview, action, check afterwards, way back
-- [ ] Registry that knows every tool and refuses unknown ones
-- [ ] The folders you allowed are the border for every file tool
-- [ ] File tools that only look: list, read, search names, search contents, largest files, duplicates
-- [ ] System tools that only look: memory, processor, disk, running programs
-- [ ] **Proof:** no input leaves the allowed folders, also not with `..`, links or strange names
+- [x] Design note for the whole phase: with whose rights are your files handled?
+- [x] Contract for every tool: inputs, level, preview, action, check afterwards, way back
+- [x] Registry that knows every tool and refuses unknown ones
+- [x] The folders you allowed are the border for every file tool
+- [x] File tools that only look: list, read, search names, search contents, largest files, duplicates
+- [x] System tools that only look: memory, processor, disk, running programs
+- [x] **Proof:** no input leaves the allowed folders, also not with `..`, links or strange names
 
 #### M3.2 The guard
 
-- [ ] Four levels, worked out by program code, which can only go up
-- [ ] Permissions for folders and abilities, with an end date
-- [ ] Foreign text is marked as "influence from outside" and stays marked
-- [ ] Approvals for exactly one action, once, for ten minutes
-- [ ] Security log as a chain in which every change is noticed
-- [ ] Test that the guard's code never uses the AI's code
-- [ ] **Proof:** thousands of generated cases; not one step of level 3 or 4 runs without a matching permission
+- [x] Four levels, worked out by program code, which can only go up
+- [x] Permissions for folders and abilities, with an end date
+- [x] Foreign text is marked as "influence from outside" and stays marked
+- [x] Approvals for exactly one action, once, for ten minutes
+- [x] Security log as a chain in which every change is noticed
+- [x] Test that the guard's code never uses the AI's code
+- [x] **Proof:** thousands of generated cases; not one step of level 3 or 4 runs without a matching permission
 
 #### M3.3 The task engine
 

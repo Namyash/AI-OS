@@ -15,10 +15,21 @@ interface ConversationViewProps {
   controls: ConversationControls;
   onOpenModels: () => void;
   onOpenEarlier: () => void;
+  onOpenLock?: () => void;
+  lockEnabled?: boolean;
+  onLockNow?: () => void;
 }
 
 /** The primary surface: the messages, or what comes first when there are none, and the message box below them. */
-export function ConversationView({ assistant, controls, onOpenModels, onOpenEarlier }: ConversationViewProps) {
+export function ConversationView({
+  assistant,
+  controls,
+  onOpenModels,
+  onOpenEarlier,
+  onOpenLock,
+  lockEnabled = false,
+  onLockNow,
+}: ConversationViewProps) {
   const { talk, write, send, stop, open } = controls;
   const { answer, conversation, finished, messages } = talk;
   const isEmpty = messages.length === 0;
@@ -100,6 +111,16 @@ export function ConversationView({ assistant, controls, onOpenModels, onOpenEarl
           <button type="button" className="button button--small" onClick={onOpenEarlier}>
             Earlier conversations
           </button>
+          {onOpenLock !== undefined && (
+            <button type="button" className="button button--small" onClick={onOpenLock}>
+              Screen lock
+            </button>
+          )}
+          {lockEnabled && onLockNow !== undefined && (
+            <button type="button" className="button button--small" onClick={onLockNow}>
+              Lock
+            </button>
+          )}
           {!isEmpty && (
             <button type="button" className="button button--small" onClick={() => open(null)}>
               New conversation
