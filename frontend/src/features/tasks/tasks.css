@@ -1,0 +1,85 @@
+.tasks-page {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  padding: var(--space-4);
+}
+
+.tasks-page__section {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.tasks-page__heading {
+  margin: 0;
+  font-size: var(--text-body);
+  font-weight: 700;
+}
+
+.tasks-page__empty,
+.tasks-page__note {
+  margin: 0;
+  color: var(--ink-muted);
+  font-size: var(--text-small);
+}
+
+.tasks-page__error {
+  margin: 0;
+  color: var(--danger, #c62828);
+  font-size: var(--text-small);
+}
+
+.tasks-card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-3);
+  border-radius: var(--radius-control, 0.75rem);
+  border: 1px solid var(--line, rgba(255, 255, 255, 0.2));
+}
+
+.tasks-card__head {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: var(--space-2);
+  align-items: center;
+}
+
+.tasks-card__title {
+  margin: 0;
+  font-weight: 600;
+}
+
+.tasks-card__badge {
+  font-size: var(--text-small);
+  padding: 0.15rem 0.5rem;
+  border-radius: 999px;
+  background: var(--surface-input, rgba(255, 255, 255, 0.14));
+}
+
+.tasks-card__steps {
+  margin: 0;
+  padding-left: 1.25rem;
+  font-size: var(--text-small);
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+}
+
+.tasks-card__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  align-items: center;
+}
+
+.tasks-card__confirm {
+  padding: var(--space-1) var(--space-2);
+  border-radius: var(--radius-control, 0.5rem);
+  border: 1px solid var(--line, rgba(255, 255, 255, 0.25));
+  background: var(--surface-input, rgba(255, 255, 255, 0.14));
+  color: inherit;
+  font: inherit;
+}

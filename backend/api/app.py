@@ -22,6 +22,7 @@ from backend.api.screen_lock import screen_lock_router
 from backend.api.security import BoundaryGuard
 from backend.api.sessions import SessionStore, session_router
 from backend.api.static import install_static_ui
+from backend.api.tasks import tasks_router
 from backend.core.config import DATA_DIR_MODE, Settings
 from backend.core.helper import Helper, SocketHelper
 from backend.core.logging import register_secret
@@ -122,5 +123,6 @@ def create_app(
     app.include_router(downloads_router(downloads_helper or SocketHelper(settings.downloads_socket), downloads))
     app.include_router(assistant_router(assistant, talk))
     app.include_router(conversations_router(conversations, talk))
+    app.include_router(tasks_router(settings.database_path))
     install_static_ui(app, settings.static_dir)  # answers only what no route claims
     return app

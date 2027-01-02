@@ -15,6 +15,7 @@ interface ConversationViewProps {
   controls: ConversationControls;
   onOpenModels: () => void;
   onOpenEarlier: () => void;
+  onOpenTasks?: () => void;
   onOpenLock?: () => void;
   lockEnabled?: boolean;
   onLockNow?: () => void;
@@ -26,6 +27,7 @@ export function ConversationView({
   controls,
   onOpenModels,
   onOpenEarlier,
+  onOpenTasks,
   onOpenLock,
   lockEnabled = false,
   onLockNow,
@@ -111,6 +113,11 @@ export function ConversationView({
           <button type="button" className="button button--small" onClick={onOpenEarlier}>
             Earlier conversations
           </button>
+          {onOpenTasks !== undefined && (
+            <button type="button" className="button button--small" onClick={onOpenTasks}>
+              Tasks
+            </button>
+          )}
           {onOpenLock !== undefined && (
             <button type="button" className="button button--small" onClick={onOpenLock}>
               Screen lock
