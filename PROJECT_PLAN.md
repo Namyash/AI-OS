@@ -18,8 +18,8 @@ Three things to know before reading:
 | What works today? | It starts from its own image, installs itself on an encrypted disk, protects itself, and opens its own interface. You bring in or download an AI model and talk to it, on your own machine. |
 | What does not work yet? | The AI can only talk: it cannot open your files, start programs or remember anything beyond a conversation. Only one real model has been tried so far, a small one, and not in a virtual machine yet. What it says can be wrong. |
 | Phases finished | 1 of 8 (phase 0). Phase 1 lacks only the test in VirtualBox and VMware. |
-| How much is done? | 40 of 68 planned parts are finished, 12 are partly there, 16 are open. By effort that is roughly 45 % (an estimate). |
-| How many tasks? | 152 of 300 boxes are ticked. |
+| How much is done? | 41 of 68 planned parts are finished, 11 are partly there, 16 are open. By effort that is roughly 47 % (an estimate). |
+| How many tasks? | 159 of 300 boxes are ticked. |
 | What comes next? | The rest of phase 2: measure a larger real model, recommend one for each size of memory, and a lock for the screen. Then phase 3, in which the AI does things for you. The test in VirtualBox or VMware is still open; you decided to do it later. |
 
 ## How the boxes work
@@ -298,18 +298,18 @@ No knowledge of Linux, no command line, no account with us or anybody else, no s
 | 1 | Bootable Linux foundation | A secure system that installs itself | **Built and tested in the emulator.** Open: VirtualBox and VMware | 7 of 7 | 6 of 7 | 22 of 28 | 1 |
 | 2 | Local AI infrastructure | You can talk to an AI, offline | **Built and tested; screen lock done.** Open: 3–4B model measurement (M2.9) | 9 of 9 | 8 of 9 | 47 of 50 | ¾ |
 | 3 | AI agent and tool execution | The AI does things for you, safely | **Built & offline-tested** (M3.4 real-model & M3.8 image proofs open) | 8 of 9 | 6 of 8 | 44 of 48 | 1¼ |
-| 4 | Persistent AI memory | It remembers and knows your documents | **Core built & tested** (M4.1, M4.2, M4.7 done; M4.3, M4.8, M4.9 open) | 5 of 9 | 3 of 9 | 23 of 41 | 1 |
-| 5 | Privacy and security hardening | Every protection complete | 3 parts done early, 3 partly | 3 of 9 | 0 of 8 | 6 of 44 | ¾ |
+| 4 | Persistent AI memory | It remembers and knows your documents | **Core & projects built** (M4.1, M4.2, M4.7, M4.8 done; M4.3, M4.9 open) | 6 of 9 | 4 of 9 | 27 of 41 | 1 |
+| 5 | Privacy and security, finished | Every protection complete | 3 parts done early, 3 partly (M5.5 API & startup check added) | 3 of 9 | 0 of 8 | 8 of 44 | ¾ |
 | 6 | Full AI operating environment | Programs, web, voice, documents | Not started, 2 parts begun | 0 of 9 | 0 of 10 | 1 of 48 | 1¼ |
-| 7 | Release engineering | A download for everybody | Not started, 5 parts begun | 0 of 8 | 0 of 8 | 1 of 33 | ½ |
+| 7 | Release engineering | A download for everybody | Not started, 5 parts begun (CI workflow added) | 0 of 8 | 0 of 8 | 2 of 33 | ½ |
 
 ### 4.2 How much is done, how much is left
 
-- **In parts:** 40 of 68 planned parts are finished, 12 are partly there, 16 are open.
-- **By effort:** roughly 45 % done, 55 % left. This comes from the sizes in the last column. They are estimates, not measurements, and the
+- **In parts:** 41 of 68 planned parts are finished, 11 are partly there, 16 are open.
+- **By effort:** roughly 47 % done, 53 % left. This comes from the sizes in the last column. They are estimates, not measurements, and the
   later phases are the hardest to estimate.
-- **In steps:** 36 steps are left: one in phase 1, one in phase 2, two in phase 3, six in phase 4, the others in phases 5 to 7.
-- **In tasks:** 152 of 300 boxes are ticked.
+- **In steps:** 35 steps are left: one in phase 1, one in phase 2, two in phase 3, five in phase 4, the others in phases 5 to 7.
+- **In tasks:** 159 of 300 boxes are ticked.
 - **No dates.** An honest date is not possible yet. Phases 0 and 1 lie between the first commit on 7 November 2026 and 25 December 2026, with breaks.
   After phase 2 there will be a better basis.
 
@@ -804,7 +804,7 @@ about you.
 | Stored conversations | done | FTS5 search, archive, delete and export (M4.1) |
 | Facts from conversations | done | secret gate, pause/categories, origin/confidence, superseding and expiry (M4.6) |
 | Finding the right memory | done | hybrid FTS5 + vector retrieval, ranking, deduplication and untrusted tagging (M4.5) |
-| Memory of tasks | partly | task history stored (M3.3); cross-conversation project recall comes in M4.8 |
+| Memory of tasks | done | task history stored (M3.3) and projects linking conversations, tasks and documents (M4.8) |
 | Working memory | open | a field for it in the task table |
 | Index of documents | done | SHA-256 fingerprint sync, text/DOCX/XLSX extraction and atomic chunking (M4.4) |
 | Calculating meaning (embeddings) | open | the call for it, tried with the real engine and a small real model (M2.6); on the image there is no model and no process for it yet |
@@ -883,10 +883,10 @@ It runs after the answer, so that you never wait. Program code decides what is s
 
 #### M4.8 Going on with a task or project
 
-- [ ] Projects hold conversations, tasks and documents together
-- [ ] "The project we worked on last week" finds the right one, or asks
-- [ ] Finished steps are checked again before it goes on
-- [ ] **Proof:** an interrupted task is finished in a new conversation
+- [x] Projects hold conversations, tasks and documents together
+- [x] "The project we worked on last week" finds the right one, or asks
+- [x] Finished steps are checked again before it goes on
+- [x] **Proof:** an interrupted task is finished in a new conversation
 
 #### M4.9 Proof of the whole phase
 
@@ -967,9 +967,9 @@ The AI gets only a name for a secret. The real value goes straight to the approv
 
 #### M5.5 The security log
 
-- [ ] The chain is checked at every start
+- [x] The chain is checked at every start
 - [ ] Page: who did what, when and with whose permission
-- [ ] Export of old entries before a new chain begins
+- [x] Export of old entries before a new chain begins
 - [ ] **Proof:** one changed entry is found
 
 #### M5.6 Close the known gaps
@@ -1142,7 +1142,7 @@ Our recipes switch the virtual machine's sound off; you must switch it on for th
 
 #### M7.2 Automatic checks (better now than later)
 
-- [ ] GitHub runs the offline tests with every push
+- [x] GitHub runs the offline tests with every push
 - [ ] The image is built and tested regularly
 - [ ] A message when something fails
 - [ ] A notice when a new version of something appears that we compile ourselves, such as the engine for AI models

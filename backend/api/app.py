@@ -21,6 +21,7 @@ from backend.api.memory import memory_router
 from backend.api.models import models_router
 from backend.api.screen_lock import screen_lock_router
 from backend.api.security import BoundaryGuard
+from backend.api.security_log import security_log_router
 from backend.api.sessions import SessionStore, session_router
 from backend.api.static import install_static_ui
 from backend.api.tasks import tasks_router
@@ -37,6 +38,7 @@ from backend.llm.talk import Talk
 from backend.llm.trial import Trial
 from backend.llm.turn import Turn
 from backend.memory.conversations import Conversations
+from backend.security.audit import verify_chain_on
 from backend.security.screen_lock import ScreenLock
 from model_runtime.adapters.llama_cpp import LlamaCpp, at_socket
 
@@ -47,7 +49,14 @@ def _migrate_database(settings: Settings) -> list[int]:
     settings.data_dir.mkdir(parents=True, exist_ok=True, mode=DATA_DIR_MODE)
     connection = migrate.connect(settings.database_path)
     try:
-        return migrate.apply_migrations(connection)
+        applied = migrate.apply_migrations(connection)
+        chain = verify_chain_on(connection)
+        if not chain.ok:
+            logger.critical(
+                "security audit chain integrity check failed",
+                extra={"broken_id": chain.broken_id, "reason": chain.reason},
+            )
+        return applied
     finally:
         connection.close()
 
@@ -125,6 +134,7 @@ def create_app(
     app.include_router(assistant_router(assistant, talk))
     app.include_router(conversations_router(conversations, talk))
     app.include_router(memory_router(settings.database_path))
+    app.include_router(security_log_router(settings.database_path))
     app.include_router(tasks_router(settings.database_path))
     install_static_ui(app, settings.static_dir)  # answers only what no route claims
     return app
