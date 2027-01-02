@@ -36,6 +36,7 @@ jobs:
           backend/tests/api/test_screen_lock_api.py
           backend/tests/api/test_security_log_api.py
           backend/tests/api/test_files_api.py
+          backend/tests/test_phase6_modules.py
           -q
 
   frontend:
