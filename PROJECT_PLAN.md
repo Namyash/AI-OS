@@ -18,8 +18,8 @@ Three things to know before reading:
 | What works today? | It starts from its own image, installs itself on an encrypted disk, protects itself, and opens its own interface. You bring in or download an AI model and talk to it, on your own machine. |
 | What does not work yet? | The AI can only talk: it cannot open your files, start programs or remember anything beyond a conversation. Only one real model has been tried so far, a small one, and not in a virtual machine yet. What it says can be wrong. |
 | Phases finished | 1 of 8 (phase 0). Phase 1 lacks only the test in VirtualBox and VMware. |
-| How much is done? | 30 of 68 planned parts are finished, 11 are partly there, 27 are open. By effort that is roughly 30 % (an estimate). |
-| How many tasks? | 99 of 300 boxes are ticked. |
+| How much is done? | 34 of 68 planned parts are finished, 11 are partly there, 23 are open. By effort that is roughly 35 % (an estimate). |
+| How many tasks? | 115 of 300 boxes are ticked. |
 | What comes next? | The rest of phase 2: measure a larger real model, recommend one for each size of memory, and a lock for the screen. Then phase 3, in which the AI does things for you. The test in VirtualBox or VMware is still open; you decided to do it later. |
 
 ## How the boxes work
@@ -297,7 +297,7 @@ No knowledge of Linux, no command line, no account with us or anybody else, no s
 | 0 | Architecture and feasibility | The design of everything | **Done** | 8 of 8 | none | 8 of 8 | ¼ |
 | 1 | Bootable Linux foundation | A secure system that installs itself | **Built and tested in the emulator.** Open: VirtualBox and VMware | 7 of 7 | 6 of 7 | 22 of 28 | 1 |
 | 2 | Local AI infrastructure | You can talk to an AI, offline | **Built and tested; screen lock done.** Open: 3–4B model measurement (M2.9) | 9 of 9 | 8 of 9 | 47 of 50 | ¾ |
-| 3 | AI agent and tool execution | The AI does things for you, safely | **Started: M3.1 tools & M3.2 guard done** | 3 of 9 | 2 of 8 | 14 of 48 | 1¼ |
+| 3 | AI agent and tool execution | The AI does things for you, safely | **M3.1–M3.3 & M3.5 done; M3.4 built** (benchmark open) | 7 of 9 | 4 of 8 | 30 of 48 | 1¼ |
 | 4 | Persistent AI memory | It remembers and knows your documents | Not started, designed | 0 of 9 | 0 of 9 | 0 of 41 | 1 |
 | 5 | Privacy and security hardening | Every protection complete | 3 parts done early, 3 partly | 3 of 9 | 0 of 8 | 6 of 44 | ¾ |
 | 6 | Full AI operating environment | Programs, web, voice, documents | Not started, 2 parts begun | 0 of 9 | 0 of 10 | 1 of 48 | 1¼ |
@@ -305,11 +305,11 @@ No knowledge of Linux, no command line, no account with us or anybody else, no s
 
 ### 4.2 How much is done, how much is left
 
-- **In parts:** 30 of 68 planned parts are finished, 11 are partly there, 27 are open.
-- **By effort:** roughly 30 % done, 70 % left. This comes from the sizes in the last column. They are estimates, not measurements, and the
+- **In parts:** 34 of 68 planned parts are finished, 11 are partly there, 23 are open.
+- **By effort:** roughly 35 % done, 65 % left. This comes from the sizes in the last column. They are estimates, not measurements, and the
   later phases are the hardest to estimate.
-- **In steps:** 43 steps are left: one in phase 1, one in phase 2, the others in phases 3 to 7.
-- **In tasks:** 99 of 300 boxes are ticked.
+- **In steps:** 41 steps are left: one in phase 1, one in phase 2, the others in phases 3 to 7.
+- **In tasks:** 115 of 300 boxes are ticked.
 - **No dates.** An honest date is not possible yet. Phases 0 and 1 lie between the first commit on 7 November 2026 and 25 December 2026, with breaks.
   After phase 2 there will be a better basis.
 
@@ -685,15 +685,15 @@ will happen. There is a page with all tasks.
 
 | Part | State | What already exists |
 |---|---|---|
-| Orchestrator (the conductor of a task) | open | the design with all steps |
+| Orchestrator (the conductor of a task) | done | planner + taint tracker + verified-only task runner (M3.4) |
 | Tool registry | done | contract, registry and JSON schema export (M3.1) |
-| Planning | open | answers in a fixed form, forced on any model (M2.6) |
+| Planning | partly | schema-constrained planner, repair loop, clarify and context budget (M3.4); 100-request real-model benchmark open |
 | Permissions | done | guard, four levels, scoped rules, monotonic taint tracking, single-use approvals and hash-chained audit log (M3.2) |
-| File tools | partly | read-only tools confined to allowed roots (M3.1); write tools come in M3.5 |
+| File tools | done | read-only tools (M3.1) plus reversible write, copy, move, rename, sort, chmod, trash and undo (M3.5) |
 | System information tools | done | memory, processor, disk and processes (M3.1) |
 | Tools for installing programs | open | |
-| Task history | open | the tables for tasks, steps, executions and approvals |
-| Recovery after errors | open | the design; the database knows "interrupted" tasks |
+| Task history | done | tasks, steps, executions and approvals persisted in SQLite (M3.3) |
+| Recovery after errors | done | boot recovery to `interrupted`, resume/abandon, cancel, timeouts and idempotent retries (M3.3) |
 
 ### How we build it
 
@@ -733,32 +733,32 @@ The complete design is in [TOOL_EXECUTION_MODEL.md](docs/architecture/TOOL_EXECU
 
 #### M3.3 The task engine
 
-- [ ] The state is stored before and after every step
-- [ ] After a restart an open task is "interrupted", and you decide whether it goes on
-- [ ] Stopping a task; a time limit for every step
-- [ ] Only steps that are safe to repeat are repeated by themselves
-- [ ] **Proof:** the service is killed at every single point of a task, and afterwards the state is always correct
+- [x] The state is stored before and after every step
+- [x] After a restart an open task is "interrupted", and you decide whether it goes on
+- [x] Stopping a task; a time limit for every step
+- [x] Only steps that are safe to repeat are repeated by themselves
+- [x] **Proof:** the service is killed at every single point of a task, and afterwards the state is always correct
 
 #### M3.4 Planning and answering
 
 Small models are unreliable when they may answer freely. So the model is forced to answer in the exact form of a plan.
 
-- [ ] Plan in a fixed form, forced on the model
-- [ ] Check of the plan, two more tries, then an honest stop
-- [ ] A question to you when something is missing
-- [ ] Choice of what the model gets to see, within a fixed budget
-- [ ] Answers that report only what was really checked
+- [x] Plan in a fixed form, forced on the model
+- [x] Check of the plan, two more tries, then an honest stop
+- [x] A question to you when something is missing
+- [x] Choice of what the model gets to see, within a fixed budget
+- [x] Answers that report only what was really checked
 - [ ] Set of about 100 typical requests
 - [ ] **Proof:** the share of correct plans is measured for each model, and the recommended model is chosen by it
 
 #### M3.5 The tools that change files
 
-- [ ] Create, write, copy, move, rename
-- [ ] Sort a folder by category, with one plan for all files
-- [ ] Change the permissions of files
-- [ ] Trash: delete, restore, empty
-- [ ] Undo for every change
-- [ ] **Proof:** after "undo" everything is exactly as it was
+- [x] Create, write, copy, move, rename
+- [x] Sort a folder by category, with one plan for all files
+- [x] Change the permissions of files
+- [x] Trash: delete, restore, empty
+- [x] Undo for every change
+- [x] **Proof:** after "undo" everything is exactly as it was
 
 #### M3.6 The service with full rights
 
