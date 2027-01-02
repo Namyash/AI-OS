@@ -18,8 +18,8 @@ Three things to know before reading:
 | What works today? | It starts from its own image, installs itself on an encrypted disk, protects itself, and opens its own interface. You bring in or download an AI model and talk to it, on your own machine. |
 | What does not work yet? | The AI can only talk: it cannot open your files, start programs or remember anything beyond a conversation. Only one real model has been tried so far, a small one, and not in a virtual machine yet. What it says can be wrong. |
 | Phases finished | 1 of 8 (phase 0). Phase 1 lacks only the test in VirtualBox and VMware. |
-| How much is done? | 46 of 68 planned parts are finished, 12 are partly there, 10 are open. By effort that is roughly 56 % (an estimate). |
-| How many tasks? | 190 of 300 boxes are ticked. |
+| How much is done? | 46 of 68 planned parts are finished, 12 are partly there, 10 are open. By effort that is roughly 58 % (an estimate). |
+| How many tasks? | 193 of 300 boxes are ticked. |
 | What comes next? | The rest of phase 2: measure a larger real model, recommend one for each size of memory, and a lock for the screen. Then phase 3, in which the AI does things for you. The test in VirtualBox or VMware is still open; you decided to do it later. |
 
 ## How the boxes work
@@ -297,8 +297,8 @@ No knowledge of Linux, no command line, no account with us or anybody else, no s
 | 0 | Architecture and feasibility | The design of everything | **Done** | 8 of 8 | none | 8 of 8 | ¼ |
 | 1 | Bootable Linux foundation | A secure system that installs itself | **Built and tested in the emulator.** Open: VirtualBox and VMware | 7 of 7 | 6 of 7 | 22 of 28 | 1 |
 | 2 | Local AI infrastructure | You can talk to an AI, offline | **Built and tested; screen lock done.** Open: 3–4B model measurement (M2.9) | 9 of 9 | 8 of 9 | 47 of 50 | ¾ |
-| 3 | AI agent and tool execution | The AI does things for you, safely | **Built & offline-tested** (M3.4 real-model & M3.8 image proofs open) | 8 of 9 | 6 of 8 | 44 of 48 | 1¼ |
-| 4 | Persistent AI memory | It remembers and knows your documents | **Core & projects built** (M4.1, M4.2, M4.7, M4.8 done; M4.3, M4.9 open) | 6 of 9 | 4 of 9 | 27 of 41 | 1 |
+| 3 | AI agent and tool execution | The AI does things for you, safely | **Built & offline-tested** (M3.4 real-model & M3.8 image proofs open) | 8 of 9 | 6 of 8 | 45 of 48 | 1¼ |
+| 4 | Persistent AI memory | It remembers and knows your documents | **Core, proposals & projects built** (M4.1, M4.2, M4.6–M4.8 done) | 6 of 9 | 5 of 9 | 29 of 41 | 1 |
 | 5 | Privacy and security, finished | Every protection complete | **M5.5 done; M5.1–M5.4 & M5.8 built** (enforced/image proofs open) | 6 of 9 | 1 of 8 | 23 of 44 | ¾ |
 | 6 | Full AI operating environment | Programs, web, voice, documents | M6.2–M6.4, M6.6–M6.8 core built | 1 of 9 | 1 of 10 | 14 of 48 | 1¼ |
 | 7 | Release engineering | A download for everybody | CI, MIT license, license script & backup guide added | 1 of 8 | 0 of 8 | 5 of 33 | ½ |
@@ -306,10 +306,10 @@ No knowledge of Linux, no command line, no account with us or anybody else, no s
 ### 4.2 How much is done, how much is left
 
 - **In parts:** 46 of 68 planned parts are finished, 12 are partly there, 10 are open.
-- **By effort:** roughly 56 % done, 44 % left. This comes from the sizes in the last column. They are estimates, not measurements, and the
+- **By effort:** roughly 58 % done, 42 % left. This comes from the sizes in the last column. They are estimates, not measurements, and the
   later phases are the hardest to estimate.
-- **In steps:** 33 steps are left: one in phase 1, one in phase 2, two in phase 3, five in phase 4, seven in phase 5, nine in phase 6, eight in phase 7.
-- **In tasks:** 190 of 300 boxes are ticked.
+- **In steps:** 32 steps are left: one in phase 1, one in phase 2, two in phase 3, four in phase 4, seven in phase 5, nine in phase 6, eight in phase 7.
+- **In tasks:** 193 of 300 boxes are ticked.
 - **No dates.** An honest date is not possible yet. Phases 0 and 1 lie between the first commit on 7 November 2026 and 25 December 2026, with breaks.
   After phase 2 there will be a better basis.
 
@@ -747,7 +747,7 @@ Small models are unreliable when they may answer freely. So the model is forced 
 - [x] A question to you when something is missing
 - [x] Choice of what the model gets to see, within a fixed budget
 - [x] Answers that report only what was really checked
-- [ ] Set of about 100 typical requests
+- [x] Set of about 100 typical requests
 - [ ] **Proof:** the share of correct plans is measured for each model, and the recommended model is chosen by it
 
 #### M3.5 The tools that change files
@@ -866,11 +866,11 @@ The complete design is in [MEMORY_ARCHITECTURE.md](docs/architecture/MEMORY_ARCH
 
 It runs after the answer, so that you never wait. Program code decides what is stored, not the AI.
 
-- [ ] Proposals for what is worth remembering
+- [x] Proposals for what is worth remembering
 - [x] Gate: nothing from switched-off categories, no duplicates, no passwords or keys
 - [x] Origin and certainty are stored; assumptions wait for your confirmation
 - [x] A newer fact replaces an older one without deleting it; facts can expire
-- [ ] **Proof:** example conversations with hidden passwords; not one ends up in the memory
+- [x] **Proof:** example conversations with hidden passwords; not one ends up in the memory
 
 #### M4.7 The memory page
 
